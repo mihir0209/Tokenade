@@ -82,3 +82,10 @@ html/
 *.py[cod]
 /artifacts/challenge-detection/
 /artifacts/challenge-solving/
+
+# Coverage reports
+.coverage
+.coverage.*
+
+# Example plugin manifests
+!examples/plugins/*/plugin.json

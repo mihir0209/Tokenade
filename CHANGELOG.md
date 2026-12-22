@@ -52,8 +52,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Five NameErrors on untested paths (found by flake8 F821 sweep, fixed 2026-10-06)**:
   `cli/container.py` imported non-existent `print_section` (every `container` command died on import — now uses existing `output.heading`); `cli/tunnel.py` `_serve_ssh` used unbound `live_oracle` (`serve --transport ssh-reverse` would crash — now threaded from `args` like the WSS path); `core/proxy/cdp_routing.py` missed `import json` (`handle_api_sessions_list` would crash); `handlers/resolve.py` missed `AuthStatus` import (plugin-backed `check_auth_status()` would crash — called from `core/portability.py`); `cli/session.py` `cmd_extract` used `session` before assignment (now recommends from nothing and keeps the `"google"` legacy default). Verified: F821 clean on all five files, 151 targeted tests green, full gate 6210 passed / 47 skipped.
-
-### Fixed
 - **`export --plugin X --cdp-port` without `--domains`**: the plugin's `get_export_domains()` now feeds the CDP extraction filter, so the cookie store is warmed/read on the right origins instead of failing with `No cookies extracted via CDP` (found via `discord-handler`).
 - **TUI `BadIdentifier` crash on dotted names**: all dynamic widget ids (session tiles, marketplace/installed plugin tiles, vault entries) go through new `tokenade/tui/ids.py` (`safe_id`/`resolve_id`); button-press handlers resolve back to the original name. Covered by `tokenade/tests/test_tui_safe_ids.py` (87 tests).
 - **`refresh-browser` DOM-aware login check**: after navigation the page is probed for the site handler's `logged_out_selectors`/`login_indicator_css` (generic `a[href='/login']`/`a[href='/signin']` fallback), then given a 5s settle and re-checked — URL *and* DOM must both look logged-in, fixing false PASSes on SPA shells that redirect to `/login` after the wait (observed with Discord).
@@ -92,9 +90,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **`export --cdp-launch`** (with `--cdp-port`): backs up donor Cookies/Local State to `~/.tokenade/profile-backups/`, quits residual browser processes, snapshots the profile (caches skipped, user may reopen immediately), relaunches the snapshot flagged, extracts via CDP, closes, and cleans up. Automation is refused against live user-data trees (Chromium prunes undecryptable rows there — observed data loss on Windows Edge). Covered by `tokenade/tests/test_cdp_launch_safety.py`.
 
-## [1.4.0] - 2026-08-21
-
-### Added
+### Added (2026-08-21)
 - **Browser Extension Overhaul (v1.4)**:
   - **520px Sidebar Workspace UI**: Re-engineered popup with 4 dedicated navigation tabs: **Export (📤)**, **Inject (📥)**, **Inspect (🔍)**, and **Settings (⚙️)**.
   - **Bidirectional Session Injection**: Direct import and injection of `.tokenade`, Cookie-Editor JSON, and Netscape cookie files into active browser tabs with optional clean domain clearing and auto-reload.

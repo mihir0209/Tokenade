@@ -21,8 +21,12 @@ SHOT_DIR = Path(__file__).resolve().parent / "tui_screenshots"
 
 
 @pytest.fixture(autouse=True)
-def _shot_dir():
-    SHOT_DIR.mkdir(parents=True, exist_ok=True)
+def _shot_dir(tmp_path, monkeypatch):
+    import sys
+
+    target = SHOT_DIR if os.environ.get("TOKENADE_UPDATE_SCREENSHOTS") == "1" else tmp_path / "tui_screenshots"
+    target.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys.modules[__name__], "SHOT_DIR", target)
 
 
 @pytest.fixture

@@ -24,9 +24,11 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from tokenade.core.utils.paths import tokenade_home
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONFIG_DIR = Path.home() / ".tokenade"
+DEFAULT_CONFIG_DIR = tokenade_home() / ".tokenade"
 DEFAULT_CONFIG_FILE = DEFAULT_CONFIG_DIR / "config.json"
 
 DEFAULTS = {
