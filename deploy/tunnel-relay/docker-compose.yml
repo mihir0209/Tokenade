@@ -6,15 +6,15 @@ version: '3.8'
 #   tokenade tunnel serve --relay ws://YOUR-VPS:8765 --remote-ref india-home
 #
 # The relay routes opaque frames between one origin socket and N consumer
-# sockets per remote_ref. It holds no credentials: consumer tokens are
-# verified end-to-end by the origin. Run YOUR OWN relay (the default);
-# never route sessions through a relay you don't operate.
+# sockets per remote_ref. Consumer bearer tokens traverse the relay in transit
+# before verification by the origin, so run YOUR OWN relay (the default) and
+# rotate tokens with `tunnel revoke`. Never route sessions through an untrusted relay.
 services:
   tunnel-relay:
     build: ../..
     container_name: tokenade-tunnel-relay
-    command: ["python", "-m", "tokenade.core.tunnel.relay",
-              "--host", "0.0.0.0", "--port", "8765"]
+    entrypoint: ["python", "-m", "tokenade.core.tunnel.relay"]
+    command: ["--host", "0.0.0.0", "--port", "8765"]
     ports:
       - "8765:8765"
     restart: unless-stopped

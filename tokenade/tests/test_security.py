@@ -344,6 +344,76 @@ class TestSecureSessionStorage(unittest.TestCase):
         SecureSessionStorage(sessions_dir=new_dir)
         self.assertTrue(os.path.exists(new_dir))
 
+    def test_save_writes_v2_kdf_metadata(self):
+        """New session files declare version 2 PBKDF2-HMAC-SHA256 metadata."""
+        filepath = self.storage.save_session({"ok": True}, "v2.json", "pw123")
+        raw = json.loads(filepath.read_text())
+        self.assertEqual(raw["version"], 2)
+        self.assertEqual(raw["kdf"], "pbkdf2-hmac-sha256")
+        self.assertEqual(raw["iterations"], 600000)
+
+    def test_load_legacy_sha1_session(self):
+        """Legacy session files without kdf metadata still decrypt via SHA1/100k."""
+        from base64 import b64encode
+        from Crypto.Cipher import AES
+        from Crypto.Hash import SHA1
+        from Crypto.Protocol.KDF import PBKDF2
+        from Crypto.Random import get_random_bytes
+
+        password = "legacy_password"
+        salt = get_random_bytes(16)
+        key = PBKDF2(password, salt, dkLen=32, count=100000, hmac_hash_module=SHA1)
+        cipher = AES.new(key, AES.MODE_GCM)
+        ct, tag = cipher.encrypt_and_digest(json.dumps({"legacy": True}).encode("utf-8"))
+        filepath = Path(self.test_dir) / "legacy.json"
+        filepath.write_text(json.dumps({
+            "salt": b64encode(salt).decode(),
+            "nonce": b64encode(cipher.nonce).decode(),
+            "tag": b64encode(tag).decode(),
+            "ciphertext": b64encode(ct).decode(),
+        }))
+        self.assertEqual(self.storage.load_session("legacy.json", password), {"legacy": True})
+
+    def test_load_rejects_invalid_kdf_and_iterations(self):
+        """Unsupported KDF names or invalid iteration counts fail closed."""
+        bad_kdf = Path(self.test_dir) / "bad_kdf.json"
+        bad_kdf.write_text(json.dumps({
+            "kdf": "unknown", "salt": "", "nonce": "", "tag": "", "ciphertext": ""
+        }))
+        with self.assertRaises(ValueError):
+            self.storage.load_session("bad_kdf.json", "pw")
+
+        bad_iters = Path(self.test_dir) / "bad_iters.json"
+        bad_iters.write_text(json.dumps({
+            "kdf": "pbkdf2-hmac-sha256",
+            "iterations": 0,
+            "salt": "", "nonce": "", "tag": "", "ciphertext": "",
+        }))
+        with self.assertRaises(ValueError):
+            self.storage.load_session("bad_iters.json", "pw")
+
+    def test_credential_manager_legacy_sha1_compat(self):
+        """CredentialManager decrypts legacy unheadered SHA1/100k blobs and writes v2."""
+        from base64 import b64encode
+        from Crypto.Cipher import AES
+        from Crypto.Hash import SHA1
+        from Crypto.Protocol.KDF import PBKDF2
+        from Crypto.Random import get_random_bytes
+
+        mgr = CredentialManager(accounts_file=str(Path(self.test_dir) / "acc.json"))
+        pw = "legacy_master"
+        salt = get_random_bytes(16)
+        nonce = get_random_bytes(12)
+        key = PBKDF2(pw, salt, dkLen=32, count=100000, hmac_hash_module=SHA1)
+        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        ct, tag = cipher.encrypt_and_digest(b"legacy-secret")
+        blob = b64encode(salt + nonce + tag + ct).decode("utf-8")
+        self.assertEqual(mgr._decrypt_data(blob, pw), "legacy-secret")
+
+        v2_blob = mgr._encrypt_data("v2-secret", pw)
+        self.assertTrue(__import__("base64").b64decode(v2_blob).startswith(mgr._V2_MAGIC))
+        self.assertEqual(mgr._decrypt_data(v2_blob, pw), "v2-secret")
+
 
 if __name__ == "__main__":
     unittest.main()
