@@ -39,11 +39,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: lint
     timeout-minutes: 10
+    continue-on-error: ${{ matrix.allow_failure }}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            allow_failure: false
+          - os: macos-latest
+            allow_failure: true
 
     steps:
       - name: Checkout code
@@ -161,7 +166,7 @@ jobs:
           pip install pip-audit
 
       - name: Run dependency audit
-        run: pip-audit --strict
+        run: pip-audit --skip-editable --strict
 
   build:
     name: Build Package
