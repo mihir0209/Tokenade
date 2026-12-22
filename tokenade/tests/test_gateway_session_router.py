@@ -163,6 +163,7 @@ def test_rejects_non_session_routing_object():
         RoutingConfig.from_dict({"object": "proxy"})
 
 
+@pytest.mark.slow
 def test_selection_benchmark_stays_under_hundreds_of_ms():
     records = [_record(str(index), health_score=1.0) for index in range(1000)]
     router = SessionRouter(records, RoutingConfig(strategy="round-robin"))

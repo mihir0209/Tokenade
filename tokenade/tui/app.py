@@ -50,8 +50,10 @@ except ImportError:
         pass
 
     class Binding:
-        def __init__(self, *a, **k):
-            pass
+        def __init__(self, key="", action="", description="", *a, **k):
+            self.key = key
+            self.action = action
+            self.description = description
 
     class Container:
         pass
@@ -79,7 +81,8 @@ except ImportError:
         pass
 
     class Input:
-        pass
+        class Submitted:
+            pass
 
     class Rule:
         pass
@@ -88,7 +91,8 @@ except ImportError:
         pass
 
     class TabbedContent:
-        pass
+        class TabActivated:
+            pass
 
     class TabPane:
         pass
@@ -107,7 +111,8 @@ except ImportError:
         pass
 
     class DirectoryTree:
-        pass
+        class FileSelected:
+            pass
 
     def on(*a, **k):
         def decorator(f):

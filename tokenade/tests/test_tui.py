@@ -325,12 +325,12 @@ class TestRichComponents:
 
     def test_rich_available(self):
         """Rich should be available (comes with textual)."""
-        from rich.text import Text
-        from rich.panel import Panel
-        from rich.table import Table
-        assert Text is not None
-        assert Panel is not None
-        assert Table is not None
+        rich_text = pytest.importorskip("rich.text")
+        rich_panel = pytest.importorskip("rich.panel")
+        rich_table = pytest.importorskip("rich.table")
+        assert rich_text.Text is not None
+        assert rich_panel.Panel is not None
+        assert rich_table.Table is not None
 
     def test_plugin_card_data(self):
         """Plugin data should be renderable."""

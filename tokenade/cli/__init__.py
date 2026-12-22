@@ -2678,6 +2678,7 @@ Commands:
         "tunnel", help="Origin-egress tunnel circuits (serve/share/pair/status/revoke)"
     )
     tunnel_sub = tunnel_parser.add_subparsers(dest="tunnel_action")
+
     def _add_transport_args(parser):
         parser.add_argument("--transport", default="wss-reverse",
                             choices=["wss-reverse", "ssh-reverse"],

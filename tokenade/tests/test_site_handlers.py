@@ -8,7 +8,10 @@ import pytest
 from tokenade.plugin.api import PluginResult
 
 
-_plugins_installed = (Path.home() / ".tokenade" / "plugins").exists()
+_plugins_dir = Path.home() / ".tokenade" / "plugins"
+_plugins_installed = _plugins_dir.is_dir() and any(
+    p.is_dir() and (p / "plugin.json").exists() for p in _plugins_dir.iterdir()
+)
 
 
 def _load_plugin(name):

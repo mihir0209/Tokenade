@@ -1,5 +1,6 @@
 """Tests for the Tunnel TUI tab (logic-level; no display needed)."""
 import json
+import pytest
 
 
 def _fake_keyring(monkeypatch, tokens):
@@ -67,7 +68,7 @@ def test_format_status_rows():
 
 
 async def test_tunnel_view_mounts():
-    from textual.app import App
+    App = pytest.importorskip("textual.app").App
 
     from tokenade.tui.views.tunnel import TunnelView
 

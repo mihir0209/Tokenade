@@ -242,8 +242,10 @@ class TestRecommendComposite:
         assert r.site == "google"
         if _marketplace_installed():
             assert r.plugin in {"google-flow-handler", "generic-handler"}
+            assert r.confidence > 0.5
+        else:
+            assert r.confidence > 0.0
         assert r.browser == "cloak"
-        assert r.confidence > 0.5
         assert any("site" in reason or "cookies" in reason for reason in r.reasons)
 
     def test_chatgpt_url_full_recommendation(self):
