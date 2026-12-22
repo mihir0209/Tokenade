@@ -616,14 +616,22 @@ class GatewayControlPlane:
                         self._send_json(200, control_plane.tabs_new(payload))
                     else:
                         self._send_json(404, {"success": False, "error": "not found"})
-                except (GatewayConfigError, GatewayRuntimeError, SessionRoutingError, json.JSONDecodeError) as exc:
+                except (GatewayConfigError, GatewayRuntimeError, SessionRoutingError, json.JSONDecodeError, ValueError) as exc:
                     self._send_json(400, {"success": False, "error": str(exc)})
 
             def log_message(self, format, *args):
                 return
 
             def _read_json(self):
-                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw_len = self.headers.get("Content-Length", "0") or "0"
+                try:
+                    length = int(raw_len)
+                except ValueError as exc:
+                    raise ValueError("Invalid Content-Length header") from exc
+                if length < 0:
+                    raise ValueError("Invalid negative Content-Length header")
+                if length > 1048576:
+                    raise ValueError("Request body too large (max 1 MiB)")
                 if length == 0:
                     return {}
                 body = self.rfile.read(length).decode("utf-8")

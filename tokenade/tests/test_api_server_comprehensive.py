@@ -227,11 +227,20 @@ class TestExportEndpoint:
             resp = await client.post("/api/export", json={
                 "browser": "chrome",
                 "domains": ["github.com"],
-                "output": "/tmp/test.tokenade",
+                "output": "test.tokenade",
             })
             assert resp.status == 200
             data = await resp.json()
             assert data["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_rejects_output_outside_sessions_dir(self, aiohttp_client, app):
+        client = await aiohttp_client(app)
+        resp = await client.post("/api/export", json={
+            "browser": "chrome",
+            "output": "/tmp/test.tokenade",
+        })
+        assert resp.status == 400
 
     @pytest.mark.asyncio
     async def test_failure(self, aiohttp_client, app):
@@ -258,18 +267,25 @@ class TestShareEndpoint:
         assert "session_file required" in data["error"]
 
     @pytest.mark.asyncio
-    async def test_success(self, aiohttp_client, app):
+    async def test_success(self, aiohttp_client, app, server):
+        (server.sessions_dir / "test.tokenade").write_text("{}", encoding="utf-8")
         mock_result = MagicMock(returncode=0, stdout="http://share.link/abc", stderr="")
         with patch("subprocess.run", return_value=mock_result):
             client = await aiohttp_client(app)
             resp = await client.post("/api/share", json={
-                "session_file": "/tmp/test.tokenade",
+                "session_file": "test.tokenade",
                 "password": "secret",
                 "expiry_hours": 48,
             })
             assert resp.status == 200
             data = await resp.json()
             assert data["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_rejects_session_file_outside_sessions_dir(self, aiohttp_client, app):
+        client = await aiohttp_client(app)
+        resp = await client.post("/api/share", json={"session_file": "/tmp/test.tokenade"})
+        assert resp.status == 400
 
 
 class TestMonitorEndpoints:

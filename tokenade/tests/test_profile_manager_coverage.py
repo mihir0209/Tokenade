@@ -78,8 +78,10 @@ class TestProfileManagerResolveDatabasePath(unittest.TestCase):
 
     def test_nonexistent_path(self):
         m = ProfileManager()
-        result = m._resolve_database_path("/nonexistent", "chrome")
-        self.assertIsNone(result)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = os.path.join(tmpdir, "no-such-path")
+            result = m._resolve_database_path(missing, "chrome")
+            self.assertIsNone(result)
 
 
 class TestProfileManagerCreateBackup(unittest.TestCase):
@@ -99,9 +101,11 @@ class TestProfileManagerCreateBackup(unittest.TestCase):
 class TestProfileManagerInjectCookies(unittest.TestCase):
     def test_inject_no_database(self):
         m = ProfileManager()
-        result = m.inject_cookies("/nonexistent", [{"name": "t"}], "chrome")
-        self.assertFalse(result.success)
-        self.assertIn("Could not locate", result.error)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = os.path.join(tmpdir, "no-such-path")
+            result = m.inject_cookies(missing, [{"name": "t"}], "chrome")
+            self.assertFalse(result.success)
+            self.assertIn("Could not locate", result.error)
 
     def test_inject_chromium(self):
         m = ProfileManager()
@@ -309,13 +313,15 @@ class TestProfileManagerCountCookies(unittest.TestCase):
 
     def test_count_unknown_browser(self):
         m = ProfileManager()
-        count = m._count_cookies("/nonexistent", "safari")
-        self.assertEqual(count, 0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            count = m._count_cookies(os.path.join(tmpdir, "no-such-path"), "safari")
+            self.assertEqual(count, 0)
 
     def test_count_exception(self):
         m = ProfileManager()
-        count = m._count_cookies("/nonexistent", "chrome")
-        self.assertEqual(count, 0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            count = m._count_cookies(os.path.join(tmpdir, "no-such-path"), "chrome")
+            self.assertEqual(count, 0)
 
 
 class TestProfileManagerRestoreProfile(unittest.TestCase):

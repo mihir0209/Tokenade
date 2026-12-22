@@ -62,7 +62,7 @@ class _Origin:
 
 
 async def live_origin():
-    proxy = TokenGatedEgressProxy(TOKENS, SNAPSHOT, ALLOW)
+    proxy = TokenGatedEgressProxy(TOKENS, SNAPSHOT, ALLOW, allow_private_echo=True)
     await proxy.serve(0)
 
     async def _echo(reader, writer):
@@ -157,13 +157,16 @@ async def test_absolute_uri_fetch():
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", origin.proxy_port)
         try:
-            head = (f"GET http://127.0.0.1:{origin.echo_port}/p HTTP/1.1\r\n"
-                    "Host: 127.0.0.1\r\n".encode() + _auth() + b"\r\n")
+            head_prefix = (f"GET http://127.0.0.1:{origin.echo_port}/p HTTP/1.1\r\n"
+                           "Host: 127.0.0.1\r\n".encode())
+            head = head_prefix + _auth() + b"\r\n"
+            expected = head_prefix + b"\r\n" + b"hello-abs"
             writer.write(head + b"hello-abs")
             await writer.drain()
-            # Echo target returns the forwarded head first, then the body.
-            echoed = await reader.readexactly(len(head) + len(b"hello-abs"))
-            assert echoed == head + b"hello-abs"
+            # Proxy must strip Proxy-Authorization so consumer bearer tokens never leak upstream.
+            echoed = await reader.readexactly(len(expected))
+            assert echoed == expected
+            assert b"Proxy-Authorization" not in echoed
         finally:
             writer.close()
     finally:

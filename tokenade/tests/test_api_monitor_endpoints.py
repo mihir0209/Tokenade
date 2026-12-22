@@ -117,7 +117,7 @@ class TestHandleMonitorStart:
 
     @pytest.mark.asyncio
     async def test_start_default(self, aiohttp_client, tmp_path):
-        server = TokenadeAPIServer(APIServerConfig())
+        server = TokenadeAPIServer(APIServerConfig(sessions_dir=str(tmp_path)))
         app = server.create_app()
         client = await aiohttp_client(app)
         resp = await client.post("/api/monitor/start", json={
@@ -140,7 +140,7 @@ class TestHandleMonitorStart:
         session = {"cookies": [{"name": "c1", "domain": ".x.com", "expires": time.time() + 3600}]}
         (tmp_path / "test.tokenade").write_text(json.dumps(session))
 
-        server = TokenadeAPIServer(APIServerConfig())
+        server = TokenadeAPIServer(APIServerConfig(sessions_dir=str(tmp_path)))
         app = server.create_app()
         client = await aiohttp_client(app)
         resp = await client.post("/api/monitor/start", json={
@@ -152,6 +152,16 @@ class TestHandleMonitorStart:
 
         if server._monitor:
             server._monitor.stop()
+
+    @pytest.mark.asyncio
+    async def test_rejects_outside_sessions_dir(self, aiohttp_client, tmp_path):
+        server = TokenadeAPIServer(APIServerConfig(sessions_dir=str(tmp_path / "allowed")))
+        app = server.create_app()
+        client = await aiohttp_client(app)
+        resp = await client.post("/api/monitor/start", json={
+            "sessions_dir": str(tmp_path / "other"),
+        })
+        assert resp.status == 400
 
 
 # ---------------------------------------------------------------------------

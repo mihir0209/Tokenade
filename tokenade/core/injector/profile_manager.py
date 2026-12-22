@@ -302,22 +302,28 @@ class ProfileManager:
 
     def _count_cookies(self, db_path: str, browser: str) -> int:
         """Count cookies in database."""
+        browser_lower = browser.lower()
+        if browser_lower in ["chrome", "brave", "edge", "opera", "vivaldi"]:
+            table = "cookies"
+        elif browser_lower == "firefox":
+            table = "moz_cookies"
+        else:
+            return 0
+
+        if not os.path.isfile(db_path):
+            return 0
+
+        conn = None
         try:
             conn = sqlite3.connect(db_path)
             cursor = conn.cursor()
-
-            if browser.lower() in ["chrome", "brave", "edge", "opera", "vivaldi"]:
-                cursor.execute("SELECT COUNT(*) FROM cookies")
-            elif browser.lower() == "firefox":
-                cursor.execute("SELECT COUNT(*) FROM moz_cookies")
-            else:
-                return 0
-
-            count = cursor.fetchone()[0]
-            conn.close()
-            return count
+            cursor.execute(f"SELECT COUNT(*) FROM {table}")
+            return cursor.fetchone()[0]
         except Exception:
             return 0
+        finally:
+            if conn is not None:
+                conn.close()
 
     def restore_profile(self, backup_path: str) -> bool:
         """

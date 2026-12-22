@@ -50,7 +50,7 @@ class RelayServer:
                     try:
                         await self._send(consumer_ws, frame)
                     except Exception:
-                        pass
+                        circuit["consumers"].discard(consumer_ws)
         else:
             await self._send(ws, {"t": "reject", "reason": f"bad origin frame: {ftype}"})
 
@@ -60,13 +60,14 @@ class RelayServer:
             await self._send(ws, {"t": "reject", "reason": "origin offline"})
             return
         frame = dict(frame)
-        frame.setdefault("consumer", getattr(ws, "_consumer_id", "unknown"))
+        frame["consumer"] = getattr(ws, "_consumer_id", "unknown")
         try:
             await self._send(origin, frame)
         except Exception:
             await self._send(ws, {"t": "reject", "reason": "origin unreachable"})
 
     async def _connection(self, ws) -> None:
+        import secrets
         from tokenade.core.tunnel.protocol import decode_frame
 
         role: Optional[str] = None
@@ -95,7 +96,7 @@ class RelayServer:
                             break
                         circuit["origin"] = ws
                     else:
-                        ws._consumer_id = str(frame.get("token", ""))[:64] or "anon"
+                        ws._consumer_id = secrets.token_urlsafe(16)
                         circuit["consumers"].add(ws)
                     await self._send(ws, {"t": "welcome", "role": role})
                     logger.info("relay: %s attached for %s", role, remote_ref)
