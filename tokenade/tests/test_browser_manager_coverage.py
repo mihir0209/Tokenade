@@ -782,4 +782,3 @@ class TestAddInitScript:
         mgr._context = None
         with pytest.raises(RuntimeError):
             mgr.add_init_script('x')
-

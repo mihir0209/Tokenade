@@ -213,19 +213,31 @@ class TestChromiumDecoding(unittest.TestCase):
         self.assertEqual(decode_chromium_value(b""), "")
 
     def test_v10_windows(self):
+        from unittest.mock import patch
         from Crypto.Cipher import AES
         key = b"k" * 32
         nonce = b"n" * 12
-        ct = AES.new(key, AES.MODE_GCM, nonce=nonce).encrypt(b"secret!")
-        import struct as _s
-        blob = b"v10" + nonce + ct + b"\x00" * 16  # tag placeholder
-        # recompute with real tag
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         ct, tag = cipher.encrypt_and_digest(b"secret!")
         blob = b"v10" + nonce + ct + tag
-        self.assertEqual(
-            decode_chromium_value(blob, oscrypt_key=key), "secret!"
-        )
+        with patch("platform.system", return_value="Windows"):
+            self.assertEqual(
+                decode_chromium_value(blob, oscrypt_key=key), "secret!"
+            )
+
+    def test_v10_linux_cbc(self):
+        from unittest.mock import patch
+        from Crypto.Cipher import AES
+        key = b"k" * 16
+        plaintext = b"secret!"
+        pad_len = 16 - (len(plaintext) % 16)
+        padded = plaintext + bytes([pad_len]) * pad_len
+        cipher = AES.new(key, AES.MODE_CBC, b" " * 16)
+        blob = b"v10" + cipher.encrypt(padded)
+        with patch("platform.system", return_value="Linux"):
+            self.assertEqual(
+                decode_chromium_value(blob, oscrypt_key=key), "secret!"
+            )
 
     def test_v10_without_key(self):
         self.assertIsNone(decode_chromium_value(b"v10" + b"x" * 40))

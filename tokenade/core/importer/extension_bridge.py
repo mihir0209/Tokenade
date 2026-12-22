@@ -82,8 +82,8 @@ def build_roundtrip_expr(ask: str, want: str, field: str,
         "window.removeEventListener('message',h);"
         "try{"
         f"var src=e.data.{field}||{{}};"
-        + pick +
-        "res(JSON.stringify(o));"
+        + pick
+        + "res(JSON.stringify(o));"
         "}catch(err){res('SERFAIL');}"
         "}});"
         f"window.postMessage({{type:{json.dumps(ask)}}},'*');"
