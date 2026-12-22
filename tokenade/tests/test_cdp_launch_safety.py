@@ -54,7 +54,7 @@ class TestSnapshotLayout:
         prof = _fake_profile(tmp_path)
         snap = _snapshot_chromium_profile(prof)
         try:
-            assert Path(tempfile.gettempdir()) in snap.resolve().parents
+            assert Path(tempfile.gettempdir()).resolve() in snap.resolve().parents
             assert tmp_path.resolve() not in snap.resolve().parents
         finally:
             import shutil
