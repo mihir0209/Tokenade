@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "tokenade"
 version = "1.4.0"
 description = "Portable browser sessions: export cookies & storage to .tokenade, then launch, proxy, or share on another machine"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
 authors = [{name = "MiHiR"}]
 keywords = [
@@ -32,7 +32,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
@@ -96,10 +95,10 @@ dev = [
 tokenade = "tokenade.cli:main"
 
 [project.urls]
-Homepage = "https://codeberg.org/mihir0209/tokenade"
-Documentation = "https://codeberg.org/mihir0209/tokenade/src/branch/main/README.md"
-Repository = "https://codeberg.org/mihir0209/tokenade"
-Issues = "https://codeberg.org/mihir0209/tokenade/issues"
+Homepage = "https://github.com/mihir0209/Tokenade"
+Documentation = "https://github.com/mihir0209/Tokenade/blob/main/README.md"
+Repository = "https://github.com/mihir0209/Tokenade"
+Issues = "https://github.com/mihir0209/Tokenade/issues"
 
 [tool.setuptools.packages.find]
 include = ["tokenade*"]
@@ -139,7 +138,7 @@ backup = false
 runner = "python -m pytest tokenade/tests/test_handler_resolve.py tokenade/tests/test_encryptor.py tokenade/tests/test_encryptor_edge.py tokenade/tests/test_errors.py tokenade/tests/test_mutmut_killers.py -q --tb=line -o addopts= -m 'not network'"
 tests_dir = "tokenade/tests/"
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true

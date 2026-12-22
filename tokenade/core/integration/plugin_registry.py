@@ -21,6 +21,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from packaging.version import Version
 
+from tokenade.core.utils.paths import tokenade_home
+
 
 def _version_lt(a: str, b: str) -> bool:
     """Return True if version a < version b."""
@@ -33,8 +35,8 @@ def _version_lt(a: str, b: str) -> bool:
 logger = logging.getLogger(__name__)
 
 DEFAULT_REMOTE_REGISTRY = "https://tokenade-plugins.pages.dev"
-DEFAULT_PLUGINS_DIR = Path.home() / ".tokenade" / "plugins"
-PREFERENCES_FILE = Path.home() / ".tokenade" / "preferences.json"
+DEFAULT_PLUGINS_DIR = tokenade_home() / ".tokenade" / "plugins"
+PREFERENCES_FILE = tokenade_home() / ".tokenade" / "preferences.json"
 
 CATEGORIES = [
     {"name": "authentication", "description": "OAuth2, SSO, API token refresh", "icon": "🔐"},

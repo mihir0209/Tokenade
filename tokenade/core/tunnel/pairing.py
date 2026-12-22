@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from tokenade.core.tunnel.errors import PairingError
+from tokenade.core.utils.paths import tokenade_home
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ PAIRING_TTL_S = 15 * 60
 
 
 def _tunnel_dir() -> Path:
-    return Path.home() / ".tokenade" / "tunnel"
+    return tokenade_home() / ".tokenade" / "tunnel"
 
 
 def _load_json(path: Path) -> Dict[str, Any]:

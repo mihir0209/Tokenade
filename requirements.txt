@@ -10,17 +10,22 @@ aiohttp>=3.9.0
 websockets>=12.0
 PyYAML>=6.0
 packaging>=21.0
+paramiko>=3.4.0
+plyvel>=1.5.0; sys_platform == 'linux'
 
-# Platform-specific (install as needed)
-# Platform cookie backends ship via pyproject environment markers on `pip install tokenade`
-# (pywin32 on win32, secretstorage on linux). Optional aliases: tokenade[windows] / tokenade[linux]
+# Platform cookie-crypto backends
+pywin32>=306; sys_platform == 'win32'
+secretstorage>=3.3.3; sys_platform == 'linux'
 
 # Development
 pytest>=7.0.0
 pytest-asyncio>=0.21.0
+pytest-aiohttp>=1.0.0
 pytest-cov>=4.0.0
 pytest-timeout>=2.0.0
+pytest-xdist>=3.0.0
 hypothesis>=6.0.0
+mutmut>=2.4.0,<3
 black>=23.0.0
 flake8>=6.0.0
 mypy>=1.0.0
