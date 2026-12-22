@@ -43,11 +43,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12"]
         include:
-          - os: ubuntu-latest
+          - python-version: "3.12"
+            os: ubuntu-latest
             allow_failure: false
-          - os: macos-latest
+          - python-version: "3.12"
+            os: macos-latest
             allow_failure: true
 
     steps:
