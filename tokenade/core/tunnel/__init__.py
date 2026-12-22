@@ -6,10 +6,12 @@ internet). The origin side dials target sites from the export machine, so
 replayed sessions egress from the original IP/ASN. The consumer side gets a
 localhost-only HTTP proxy that Playwright points at per context.
 
-Trust model: the relay routes opaque frames by remote_ref. Consumer tokens
-are verified END-TO-END by the origin (paired/ready vs reject), so a
-malicious relay can drop traffic but cannot impersonate either side. Relay
-sees CONNECT host:port (SNI-equivalent), never content.
+Trust model: the relay routes opaque frames by remote_ref. Consumer
+authorization is enforced by the origin, but bearer tokens are visible to the
+relay in transit (so a malicious relay could replay/impersonate a consumer or
+drop traffic). Run your own relay (the default) and rotate with
+`tunnel revoke`. Relay sees CONNECT host:port (SNI-equivalent), never TLS
+content.
 """
 
 from tokenade.core.tunnel.errors import (

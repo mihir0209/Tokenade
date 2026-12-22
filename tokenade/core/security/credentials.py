@@ -104,13 +104,33 @@ class CredentialManager:
             logger.error(f"Keyring write failed: {e}")
             return False
 
-    def _derive_key(self, master_password: str, salt: bytes) -> bytes:
+    _V2_MAGIC = b"TKCRED2\x00"
+    _KDF_ITERATIONS_V2 = 600000
+    _KDF_ITERATIONS_LEGACY = 100000
+
+    def _derive_key(self, master_password: str, salt: bytes, *, legacy: bool = False) -> bytes:
         """Derive AES key from master password using PBKDF2."""
+        from Crypto.Hash import SHA1, SHA256
         from Crypto.Protocol.KDF import PBKDF2
-        return PBKDF2(master_password, salt, dkLen=32, count=100000)
+
+        if legacy:
+            return PBKDF2(
+                master_password,
+                salt,
+                dkLen=32,
+                count=self._KDF_ITERATIONS_LEGACY,
+                hmac_hash_module=SHA1,
+            )
+        return PBKDF2(
+            master_password,
+            salt,
+            dkLen=32,
+            count=self._KDF_ITERATIONS_V2,
+            hmac_hash_module=SHA256,
+        )
 
     def _encrypt_data(self, data: str, master_password: str) -> str:
-        """Encrypt data with AES-256-GCM."""
+        """Encrypt data with AES-256-GCM (v2 header + PBKDF2-HMAC-SHA256)."""
         from Crypto.Cipher import AES
         from Crypto.Random import get_random_bytes
 
@@ -120,21 +140,28 @@ class CredentialManager:
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         ciphertext, tag = cipher.encrypt_and_digest(data.encode("utf-8"))
 
-        # Store: salt + nonce + tag + ciphertext
-        encrypted = salt + nonce + tag + ciphertext
+        # Store: magic + salt + nonce + tag + ciphertext
+        encrypted = self._V2_MAGIC + salt + nonce + tag + ciphertext
         return b64encode(encrypted).decode("utf-8")
 
     def _decrypt_data(self, encrypted_data: str, master_password: str) -> str:
-        """Decrypt AES-256-GCM encrypted data."""
+        """Decrypt AES-256-GCM encrypted data (v2 or legacy format)."""
         from Crypto.Cipher import AES
 
         data = b64decode(encrypted_data.encode("utf-8"))
-        salt = data[:16]
-        nonce = data[16:28]
-        tag = data[28:44]
-        ciphertext = data[44:]
+        if data.startswith(self._V2_MAGIC):
+            body = data[len(self._V2_MAGIC):]
+            legacy = False
+        else:
+            body = data
+            legacy = True
 
-        key = self._derive_key(master_password, salt)
+        salt = body[:16]
+        nonce = body[16:28]
+        tag = body[28:44]
+        ciphertext = body[44:]
+
+        key = self._derive_key(master_password, salt, legacy=legacy)
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         plaintext = cipher.decrypt_and_verify(ciphertext, tag)
         return plaintext.decode("utf-8")
@@ -343,10 +370,39 @@ class SecureSessionStorage:
         self.sessions_dir = Path(sessions_dir)
         self.sessions_dir.mkdir(exist_ok=True)
 
-    def _derive_key(self, password: str, salt: bytes) -> bytes:
-        """Derive key from password."""
+    _KDF_V2 = "pbkdf2-hmac-sha256"
+    _KDF_ITERATIONS_V2 = 600000
+    _KDF_ITERATIONS_LEGACY = 100000
+    _KDF_MAX_ITERATIONS = 5000000
+
+    def _derive_key(
+        self,
+        password: str,
+        salt: bytes,
+        *,
+        legacy: bool = False,
+        iterations: Optional[int] = None,
+    ) -> bytes:
+        """Derive key from password using PBKDF2."""
+        from Crypto.Hash import SHA1, SHA256
         from Crypto.Protocol.KDF import PBKDF2
-        return PBKDF2(password, salt, dkLen=32, count=100000)
+
+        if legacy:
+            return PBKDF2(
+                password,
+                salt,
+                dkLen=32,
+                count=self._KDF_ITERATIONS_LEGACY,
+                hmac_hash_module=SHA1,
+            )
+        count = self._KDF_ITERATIONS_V2 if iterations is None else iterations
+        return PBKDF2(
+            password,
+            salt,
+            dkLen=32,
+            count=count,
+            hmac_hash_module=SHA256,
+        )
 
     def save_session(
         self,
@@ -376,6 +432,9 @@ class SecureSessionStorage:
         ciphertext, tag = cipher.encrypt_and_digest(plaintext)
 
         encrypted_data = {
+            "version": 2,
+            "kdf": self._KDF_V2,
+            "iterations": self._KDF_ITERATIONS_V2,
             "salt": b64encode(salt).decode(),
             "nonce": b64encode(cipher.nonce).decode(),
             "tag": b64encode(tag).decode(),
@@ -390,7 +449,7 @@ class SecureSessionStorage:
 
     def load_session(self, filename: str, password: str) -> Dict:
         """
-        Load and decrypt session file.
+        Load and decrypt session file (v2 or legacy format).
 
         Args:
             filename: Session filename
@@ -410,7 +469,21 @@ class SecureSessionStorage:
         tag = b64decode(encrypted_data["tag"])
         ciphertext = b64decode(encrypted_data["ciphertext"])
 
-        key = self._derive_key(password, salt)
+        kdf = encrypted_data.get("kdf")
+        if kdf == self._KDF_V2:
+            iterations = encrypted_data.get("iterations", self._KDF_ITERATIONS_V2)
+            if (
+                not isinstance(iterations, int)
+                or isinstance(iterations, bool)
+                or not (1 <= iterations <= self._KDF_MAX_ITERATIONS)
+            ):
+                raise ValueError("Invalid PBKDF2 iteration count in session file")
+            key = self._derive_key(password, salt, legacy=False, iterations=iterations)
+        elif kdf is None:
+            key = self._derive_key(password, salt, legacy=True)
+        else:
+            raise ValueError(f"Unsupported KDF in session file: {kdf}")
+
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         plaintext = cipher.decrypt_and_verify(ciphertext, tag)
 

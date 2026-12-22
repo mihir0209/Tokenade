@@ -11,3 +11,14 @@ data:
   TOKENADE_LOG_LEVEL: "info"
   TOKENADE_SESSIONS_DIR: "/data/sessions"
   TOKENADE_VAULT_DIR: "/data/vault"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tokenade-config-files
+  namespace: tokenade
+  labels:
+    app.kubernetes.io/name: tokenade
+data:
+  config.yaml: |
+    # Optional Tokenade configuration mounted at /home/tokenade/.tokenade/config.yaml
