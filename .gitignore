@@ -9,6 +9,7 @@
 temp-acc-*.json
 !tokenade/handlers/site_configs/*.json
 !extension/manifest.json
+!.agents/environment.json
 
 # Generated Access Tokens - DO NOT COMMIT!
 access_token.txt

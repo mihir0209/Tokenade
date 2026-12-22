@@ -1,0 +1,3 @@
+{
+  "install": "set -euo pipefail; sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true; if command -v apt-get >/dev/null 2>&1; then SUDO=\"\"; if [ \"$(id -u)\" -ne 0 ] && command -v sudo >/dev/null 2>&1; then SUDO=\"sudo\"; fi; if ! dpkg -s libleveldb-dev g++ build-essential >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive $SUDO apt-get update -qq && DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends libleveldb-dev g++ build-essential; fi; fi; python3 -m pip install --no-input -e '.[dev]'; if [ \"$(uname -s)\" = 'Linux' ] && command -v apt-get >/dev/null 2>&1; then python3 -m playwright install chromium --with-deps; else python3 -m playwright install chromium; fi"
+}
