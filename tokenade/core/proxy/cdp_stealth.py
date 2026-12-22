@@ -4,37 +4,59 @@ CDP Proxy — Stealth script, URL safety, and blocked networks.
 
 import ipaddress
 import logging
+import socket
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
 BLOCKED_NETWORKS = [
+    ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("169.254.0.0/16"),
-    ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
 ]
+
+
+def _is_blocked_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if any(addr in net for net in BLOCKED_NETWORKS):
+        return True
+    return not addr.is_global
 
 
 def is_safe_url(url: str) -> bool:
     """Check if a URL is safe to proxy (not targeting internal networks)."""
     try:
+        if not isinstance(url, str) or not url:
+            return False
         parsed = urlparse(url)
-        hostname = parsed.hostname
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        hostname = (parsed.hostname or "").lower().rstrip(".")
         if not hostname:
             return False
-        if hostname in ("localhost", "0.0.0.0", "[::]", "metadata.google.internal"):
+        if hostname in ("localhost", "0.0.0.0", "::", "metadata.google.internal"):
             return False
         try:
             addr = ipaddress.ip_address(hostname)
-            for net in BLOCKED_NETWORKS:
-                if addr in net:
-                    return False
+            if _is_blocked_ip(addr):
+                return False
         except ValueError:
-            pass
+            # Also catch legacy numeric/hex/octal/shorthand IPv4 literals (e.g., 2130706433, 0x7f000001, 127.1).
+            try:
+                packed = socket.inet_aton(hostname)
+                addr = ipaddress.IPv4Address(packed)
+                if _is_blocked_ip(addr):
+                    return False
+            except OSError:
+                pass
         return True
     except (ValueError, TypeError) as e:
         logger.debug("URL safety check failed: %s", e)

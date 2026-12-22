@@ -1,16 +1,12 @@
 FROM python:3.12-slim
 
-# Install system dependencies
+# Install system and CloakBrowser dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     wget \
     gnupg \
     unzip \
     sqlite3 \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install CloakBrowser dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
     libnss3 \
     libnspr4 \
     libatk1.0-0 \
@@ -31,22 +27,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libwayland-client0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Create non-root user
-RUN groupadd -r tokenade && useradd -r -g tokenade -m tokenade
+# Create non-root user with UID/GID 1000 (matches deploy/k8s runAsUser/fsGroup)
+RUN groupadd -g 1000 tokenade && useradd -u 1000 -g tokenade -m tokenade
 
 # Set working directory
 WORKDIR /home/tokenade
 
-# Copy requirements and install
-COPY pyproject.toml .
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -e .
-
-# Copy application code
-COPY . .
+# Copy packaging metadata and application code with non-root ownership
+COPY --chown=tokenade:tokenade pyproject.toml README.md ./
+COPY --chown=tokenade:tokenade . .
 
 # Install tokenade
-RUN pip install --no-cache-dir -e .
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -e .
 
 # Create necessary directories
 RUN mkdir -p /home/tokenade/.tokenade/plugins \

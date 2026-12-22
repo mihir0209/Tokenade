@@ -197,7 +197,6 @@ class _ForwardProxyProtocol(asyncio.Protocol):
                 url=url,
                 headers=headers,
                 data=body if method in ("POST", "PUT", "PATCH") else None,
-                ssl=False,
                 allow_redirects=False,
             ) as resp:
                 resp_body = await resp.read()
@@ -305,10 +304,8 @@ class ForwardProxy:
         async with self._session_lock:
             if self._http_session is None or self._http_session.closed:
                 connector = aiohttp.TCPConnector(
-                    ssl=False,
                     limit=100,
                     limit_per_host=30,
-                    enable_cleanup_closed=True,
                 )
                 timeout = aiohttp.ClientTimeout(total=30, connect=10)
                 self._http_session = aiohttp.ClientSession(

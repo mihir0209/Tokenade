@@ -310,9 +310,8 @@ class SessionSharer:
             encrypted = fernet.encrypt(data)
             return base64.urlsafe_b64encode(encrypted).decode()
 
-        except ImportError:
-            logger.warning("cryptography not installed, using basic encoding")
-            return base64.urlsafe_b64encode(data).decode()
+        except ImportError as e:
+            raise RuntimeError("cryptography is required for share encryption") from e
 
     def _decrypt(self, encrypted: str) -> bytes:
         """Decrypt data using AES-256-CBC."""
@@ -326,22 +325,24 @@ class SessionSharer:
             decrypted = fernet.decrypt(base64.urlsafe_b64decode(encrypted))
             return decrypted
 
-        except ImportError:
-            logger.warning("cryptography not installed, using basic decoding")
-            return base64.urlsafe_b64decode(encrypted)
+        except ImportError as e:
+            raise RuntimeError("cryptography is required for share decryption") from e
 
     def _get_encryption_key(self) -> bytes:
         """Get encryption key from config or generate one."""
         if self.config.encryption_key:
             return self.config.encryption_key.encode()
 
+        import os
         key_file = Path("~/.tokenade/share_key").expanduser()
         if key_file.exists():
             return key_file.read_bytes()
 
+        key_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         key = secrets.token_bytes(32)
-        key_file.write_bytes(key)
-        key_file.chmod(0o600)
+        fd = os.open(str(key_file), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
         return key
 
     def _load_tokens(self) -> None:

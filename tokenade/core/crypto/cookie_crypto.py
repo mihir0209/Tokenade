@@ -744,7 +744,7 @@ class MacCookieCrypto(CookieCrypto):
                     "sha1", key or b"peanuts", b"saltysalt", 1, dklen=16
                 )
                 cipher = AES.new(key_material, AES.MODE_GCM, nonce=nonce)
-                decrypted = cipher.decrypt(ciphertext[:-16])
+                decrypted = cipher.decrypt_and_verify(ciphertext[:-16], ciphertext[-16:])
                 return decrypted.decode("utf-8")
             else:
                 return encrypted_value.decode("utf-8", errors="ignore")

@@ -980,9 +980,8 @@ class SessionURLShortener:
             result = base64.urlsafe_b64encode(salt + encrypted).decode()
             return result
 
-        except ImportError:
-            logger.warning("cryptography not installed, using basic encoding")
-            return base64.urlsafe_b64encode(data).decode()
+        except ImportError as e:
+            raise RuntimeError("cryptography is required for password-protected shares") from e
 
     def _decrypt_with_password(self, encrypted: str, password: str) -> bytes:
         """Decrypt data with password using PBKDF2 + Fernet."""
@@ -1007,9 +1006,8 @@ class SessionURLShortener:
             decrypted = fernet.decrypt(encrypted_data)
             return decrypted
 
-        except ImportError:
-            logger.warning("cryptography not installed, using basic decoding")
-            return base64.urlsafe_b64decode(encrypted)
+        except ImportError as e:
+            raise RuntimeError("cryptography is required for password-protected shares") from e
 
     def _load_urls(self) -> None:
         """Load URLs from storage."""

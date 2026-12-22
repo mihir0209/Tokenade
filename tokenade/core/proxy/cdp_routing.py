@@ -242,7 +242,6 @@ async def forward_via_aiohttp(
                         ssl=None,
                         limit=100,
                         limit_per_host=30,
-                        enable_cleanup_closed=True
                     )
                     timeout = aiohttp.ClientTimeout(total=proxy.config.timeout, connect=10)
                     proxy._http_session = aiohttp.ClientSession(
@@ -337,15 +336,52 @@ async def handle_proxy(proxy: "CDPProxy", request: web.Request) -> web.Response:
         return web.Response(text=f"Proxy error: {e}", status=502)
 
 
+def _is_allowed_api_origin(origin: str) -> bool:
+    if not origin:
+        return True
+    lower = origin.lower()
+    if lower.startswith(("chrome-extension://", "moz-extension://")):
+        return True
+    from urllib.parse import urlparse
+    parsed = urlparse(origin)
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+
+
+def _cors_headers(request: web.Request) -> dict:
+    origin = request.headers.get("Origin", "")
+    if origin and _is_allowed_api_origin(origin):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Vary": "Origin",
+        }
+    return {}
+
+
+def _safe_session_file(sessions_dir, raw_name: str):
+    clean_name = "".join(c for c in raw_name if c.isalnum() or c in (".", "-", "_")).strip()
+    if not clean_name or clean_name in (".", "..") or all(c == "." for c in clean_name):
+        return None, ""
+    base = sessions_dir.resolve()
+    candidate = (base / f"{clean_name}.tokenade").resolve()
+    if not candidate.is_relative_to(base):
+        return None, ""
+    return candidate, clean_name
+
+
 async def handle_api(proxy: "CDPProxy", request: web.Request) -> web.Response:
-    """Handle API requests under /api/ with CORS support."""
+    """Handle API requests under /api/ with extension/localhost-restricted CORS."""
     path = request.path
+    origin = request.headers.get("Origin", "")
+    if origin and not _is_allowed_api_origin(origin):
+        return web.json_response({"error": "Cross-origin API access denied"}, status=403)
+
+    cors = _cors_headers(request)
 
     if request.method == "OPTIONS":
         return web.Response(
             status=204,
             headers={
-                "Access-Control-Allow-Origin": "*",
+                **cors,
                 "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
                 "Access-Control-Allow-Headers": "Content-Type, Authorization",
             },
@@ -353,11 +389,11 @@ async def handle_api(proxy: "CDPProxy", request: web.Request) -> web.Response:
 
     if path == "/api/status":
         resp = await proxy._handle_status(request)
-        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers.update(cors)
         return resp
     elif path == "/api/stats":
         resp = await proxy._handle_stats(request)
-        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers.update(cors)
         return resp
     elif path in ("/api/sessions", "/api/sessions/list"):
         return await handle_api_sessions_list(proxy, request)
@@ -373,14 +409,15 @@ async def handle_api(proxy: "CDPProxy", request: web.Request) -> web.Response:
         return await handle_page_screenshot(proxy, request)
 
     return web.Response(
-        text="Not found", status=404, headers={"Access-Control-Allow-Origin": "*"}
+        text="Not found", status=404, headers=cors
     )
 
 
 async def handle_api_sessions_list(proxy: "CDPProxy", request: web.Request) -> web.Response:
     """List stored sessions from ~/.tokenade/sessions/ and active proxy session."""
-    from pathlib import Path
-    sessions_dir = Path.home() / ".tokenade" / "sessions"
+    from tokenade.core.utils.paths import tokenade_home
+    cors = _cors_headers(request)
+    sessions_dir = tokenade_home() / ".tokenade" / "sessions"
     stored_list = []
 
     if sessions_dir.is_dir():
@@ -397,12 +434,21 @@ async def handle_api_sessions_list(proxy: "CDPProxy", request: web.Request) -> w
                     "is_encrypted": False,
                     "size_bytes": p.stat().st_size,
                 })
-            except Exception:
+            except Exception as e:
+                is_enc = False
+                try:
+                    with p.open("rb") as f:
+                        is_enc = f.read(18).startswith(b"TOKENADE_ENCRYPTED")
+                except OSError:
+                    pass
+                if not is_enc:
+                    logger.warning("Failed to parse session file %s: %s", p.name, e)
                 stored_list.append({
                     "name": p.stem,
                     "filename": p.name,
                     "site_name": p.stem,
-                    "is_encrypted": True,
+                    "is_encrypted": is_enc,
+                    "corrupt": not is_enc,
                     "size_bytes": p.stat().st_size,
                 })
 
@@ -417,15 +463,16 @@ async def handle_api_sessions_list(proxy: "CDPProxy", request: web.Request) -> w
         },
         "stored_sessions": stored_list,
         "count": len(stored_list),
-    }, headers={"Access-Control-Allow-Origin": "*"})
+    }, headers=cors)
 
 
 async def handle_api_package(proxy: "CDPProxy", request: web.Request) -> web.Response:
     """Package raw cookies and storage into canonical .tokenade format."""
+    cors = _cors_headers(request)
     try:
         payload = await request.json()
     except Exception as e:
-        return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers=cors)
 
     from tokenade.core.importer.session_packager import SessionPackager
 
@@ -449,24 +496,25 @@ async def handle_api_package(proxy: "CDPProxy", request: web.Request) -> web.Res
         if payload.get("site_name"):
             package["site_name"] = payload["site_name"]
 
-        return web.json_response(package, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response(package, headers=cors)
     except Exception as e:
         logger.error(f"Failed to package session in API: {e}")
-        return web.json_response({"error": str(e)}, status=500, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": str(e)}, status=500, headers=cors)
 
 
 async def handle_api_store(proxy: "CDPProxy", request: web.Request) -> web.Response:
     """Store packaged session directly into ~/.tokenade/sessions/."""
+    cors = _cors_headers(request)
     try:
         payload = await request.json()
     except Exception as e:
-        return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers=cors)
 
-    from pathlib import Path
     from tokenade.core.importer.session_packager import SessionPackager
+    from tokenade.core.utils.paths import tokenade_home
 
     packager = SessionPackager()
-    sessions_dir = Path.home() / ".tokenade" / "sessions"
+    sessions_dir = tokenade_home() / ".tokenade" / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
 
     # Check if payload is already a full package or raw cookies
@@ -482,8 +530,9 @@ async def handle_api_store(proxy: "CDPProxy", request: web.Request) -> web.Respo
         )
 
     site_name = payload.get("site_name") or package.get("site_name") or "session"
-    clean_name = "".join(c for c in site_name if c.isalnum() or c in (".", "-", "_")).strip() or "session"
-    output_file = sessions_dir / f"{clean_name}.tokenade"
+    output_file, clean_name = _safe_session_file(sessions_dir, site_name)
+    if output_file is None:
+        output_file, clean_name = _safe_session_file(sessions_dir, "session")
 
     try:
         saved_path = packager.save(package, str(output_file))
@@ -493,36 +542,38 @@ async def handle_api_store(proxy: "CDPProxy", request: web.Request) -> web.Respo
             "path": saved_path,
             "site_name": package.get("site_name", clean_name),
             "cookies_count": len(package.get("cookies", [])),
-        }, headers={"Access-Control-Allow-Origin": "*"})
+        }, headers=cors)
     except Exception as e:
         logger.error(f"Failed to store session in API: {e}")
-        return web.json_response({"error": str(e)}, status=500, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": str(e)}, status=500, headers=cors)
 
 
 async def handle_api_inject(proxy: "CDPProxy", request: web.Request) -> web.Response:
     """Retrieve stored session data for injection."""
+    cors = _cors_headers(request)
     try:
         payload = await request.json()
     except Exception as e:
-        return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers=cors)
 
-    from pathlib import Path
     from tokenade.core.importer.session_packager import SessionPackager
+    from tokenade.core.utils.paths import tokenade_home
 
     name = payload.get("name") or payload.get("site_name") or ""
-    clean_name = "".join(c for c in name if c.isalnum() or c in (".", "-", "_")).strip()
-    session_file = Path.home() / ".tokenade" / "sessions" / f"{clean_name}.tokenade"
+    session_file, clean_name = _safe_session_file(tokenade_home() / ".tokenade" / "sessions", name)
+    if session_file is None:
+        return web.json_response({"error": "Invalid session name"}, status=400, headers=cors)
 
     if not session_file.is_file():
-        return web.json_response({"error": f"Session file not found: {clean_name}"}, status=404, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": f"Session file not found: {clean_name}"}, status=404, headers=cors)
 
     try:
         packager = SessionPackager()
         data = packager.load(str(session_file))
-        return web.json_response(data, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response(data, headers=cors)
     except Exception as e:
         logger.error(f"Failed to load session file for inject: {e}")
-        return web.json_response({"error": str(e)}, status=500, headers={"Access-Control-Allow-Origin": "*"})
+        return web.json_response({"error": str(e)}, status=500, headers=cors)
 
 
 async def handle_page_html(proxy: "CDPProxy", request: web.Request) -> web.Response:

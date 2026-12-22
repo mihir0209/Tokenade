@@ -340,5 +340,5 @@ class ProfileCloner:
     @staticmethod
     def _same_site_value(same_site: str) -> int:
         """Convert SameSite string to integer for SQLite storage."""
-        mapping = {"strict": 0, "lax": 1, "none": 2}
+        mapping = {"none": 0, "lax": 1, "strict": 2}
         return mapping.get(same_site.lower(), 1)

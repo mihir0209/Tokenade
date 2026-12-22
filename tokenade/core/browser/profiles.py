@@ -36,14 +36,27 @@ class BrowserProfile:
     notes: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
+    @staticmethod
+    def _safe_profile_dir(base: Path, name: str) -> Path:
+        if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+            raise ValueError(f"Invalid profile name: {name!r}")
+        base_resolved = base.resolve()
+        candidate = (base_resolved / name).resolve()
+        if not candidate.is_relative_to(base_resolved) or candidate == base_resolved:
+            raise ValueError(f"Profile name escapes profiles directory: {name!r}")
+        return candidate
+
     def save(self, profiles_dir: Optional[Path] = None) -> Path:
         """Save profile to disk."""
+        import os
+
         base = profiles_dir or PROFILES_DIR
-        base.mkdir(parents=True, exist_ok=True)
-        profile_dir = base / self.name
-        profile_dir.mkdir(exist_ok=True)
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        profile_dir = self._safe_profile_dir(base, self.name)
+        profile_dir.mkdir(exist_ok=True, mode=0o700)
         profile_file = profile_dir / "profile.json"
-        with open(profile_file, "w") as f:
+        fd = os.open(str(profile_file), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(asdict(self), f, indent=2)
         logger.debug(f"Profile saved: {profile_file}")
         return profile_file
@@ -52,10 +65,10 @@ class BrowserProfile:
     def load(cls, name: str, profiles_dir: Optional[Path] = None) -> "BrowserProfile":
         """Load profile from disk."""
         base = profiles_dir or PROFILES_DIR
-        profile_file = base / name / "profile.json"
+        profile_file = cls._safe_profile_dir(base, name) / "profile.json"
         if not profile_file.exists():
             raise FileNotFoundError(f"Profile not found: {name}")
-        with open(profile_file) as f:
+        with open(profile_file, encoding="utf-8") as f:
             data = json.load(f)
         return cls(**data)
 
@@ -126,7 +139,7 @@ class ProfileManager:
 
     def delete_profile(self, name: str) -> bool:
         """Delete a profile."""
-        profile_dir = self.profiles_dir / name
+        profile_dir = BrowserProfile._safe_profile_dir(self.profiles_dir, name)
         if not profile_dir.exists():
             return False
         shutil.rmtree(profile_dir)
@@ -154,7 +167,7 @@ class ProfileManager:
 
     def export_profile(self, name: str, output_path: str) -> Path:
         """Export profile to a zip file."""
-        profile_dir = self.profiles_dir / name
+        profile_dir = BrowserProfile._safe_profile_dir(self.profiles_dir, name)
         if not profile_dir.exists():
             raise FileNotFoundError(f"Profile not found: {name}")
         output = Path(output_path)
@@ -167,36 +180,48 @@ class ProfileManager:
         if not archive.exists():
             raise FileNotFoundError(f"Archive not found: {archive_path}")
 
+        import stat
+        import tempfile
         import zipfile
+
         with zipfile.ZipFile(archive, "r") as zf:
             # Find profile.json in the archive
             profile_names = [n for n in zf.namelist() if n.endswith("profile.json")]
             if not profile_names:
                 raise ValueError("Invalid profile archive: no profile.json found")
 
-            # Extract to temp dir first
-            temp_dir = Path(archive).parent / f"_import_{uuid.uuid4().hex[:8]}"
-            zf.extractall(temp_dir)
+            with tempfile.TemporaryDirectory(prefix="tokenade-profile-import-") as temp_str:
+                temp_dir = Path(temp_str).resolve()
+                for info in zf.infolist():
+                    mode = info.external_attr >> 16
+                    if stat.S_ISLNK(mode):
+                        raise ValueError(f"Refusing symlink in profile archive: {info.filename}")
+                    member_path = Path(info.filename)
+                    if member_path.is_absolute():
+                        raise ValueError(f"Refusing absolute path in profile archive: {info.filename}")
+                    resolved = (temp_dir / member_path).resolve()
+                    if not resolved.is_relative_to(temp_dir):
+                        raise ValueError(f"Path traversal detected in profile archive: {info.filename}")
+                zf.extractall(temp_dir)
 
-            # Load profile
-            profile_file = temp_dir / profile_names[0]
-            with open(profile_file) as f:
-                data = json.load(f)
+                # Load profile
+                profile_file = (temp_dir / profile_names[0]).resolve()
+                if not profile_file.is_relative_to(temp_dir):
+                    raise ValueError("Invalid profile.json path in archive")
+                with open(profile_file, encoding="utf-8") as f:
+                    data = json.load(f)
 
-            # Use provided name or original
-            if name:
-                data["name"] = name
-            else:
-                data["name"] = archive.stem
+                # Use provided name or original
+                if name:
+                    data["name"] = name
+                else:
+                    data["name"] = archive.stem
 
-            # Create profile
-            profile = BrowserProfile(**data)
-            profile.created_at = time.time()
-            profile.updated_at = time.time()
-            profile.save(self.profiles_dir)
-
-            # Cleanup temp dir
-            shutil.rmtree(temp_dir)
+                # Create profile
+                profile = BrowserProfile(**data)
+                profile.created_at = time.time()
+                profile.updated_at = time.time()
+                profile.save(self.profiles_dir)
 
         logger.info(f"Imported profile: {profile.name}")
         return profile

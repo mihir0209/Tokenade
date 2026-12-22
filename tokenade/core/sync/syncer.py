@@ -134,7 +134,8 @@ class SSHTransport(SyncTransport):
         try:
             import paramiko
             self._client = paramiko.SSHClient()
-            self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            self._client.load_system_host_keys()
+            self._client.set_missing_host_key_policy(paramiko.RejectPolicy())
             self._client.connect(
                 self.host,
                 port=self.port,
@@ -266,14 +267,17 @@ class SubprocessSSHTransport(SyncTransport):
             return False
 
     def list_remote(self, path: str) -> List[str]:
+        import shlex
         import subprocess
 
+        port = self._validated_port()
         remote = self._remote_prefix()
         cmd = [
             "ssh",
-            "-p", str(self.port),
+            "-p", str(port),
+            "--",
             remote,
-            f"ls {path} 2>/dev/null || echo ''",
+            f"ls -- {shlex.quote(path)} 2>/dev/null || echo ''",
         ]
 
         try:
@@ -290,14 +294,17 @@ class SubprocessSSHTransport(SyncTransport):
 
     def mkdir_remote(self, path: str) -> bool:
         """Create remote directory if it doesn't exist."""
+        import shlex
         import subprocess
 
+        port = self._validated_port()
         remote = self._remote_prefix()
         cmd = [
             "ssh",
-            "-p", str(self.port),
+            "-p", str(port),
+            "--",
             remote,
-            f"mkdir -p {path}",
+            f"mkdir -p -- {shlex.quote(path)}",
         ]
 
         try:
@@ -307,8 +314,16 @@ class SubprocessSSHTransport(SyncTransport):
             logger.error(f"SSH mkdir failed: {e}")
             return False
 
+    def _validated_port(self) -> int:
+        port = int(self.port)
+        if not (1 <= port <= 65535):
+            raise ValueError(f"Invalid SSH port: {self.port!r}")
+        return port
+
     def _remote_prefix(self) -> str:
         """Get remote prefix for SSH/SCP commands."""
+        if self.host.startswith("-") or (self.username and self.username.startswith("-")):
+            raise ValueError("SSH host/username must not start with '-'")
         if self.username:
             return f"{self.username}@{self.host}"
         return self.host
@@ -322,6 +337,17 @@ class RsyncTransport(SyncTransport):
         self.port = port
         self.username = username
 
+    def _validated_port(self) -> int:
+        port = int(self.port)
+        if not (1 <= port <= 65535):
+            raise ValueError(f"Invalid SSH port: {self.port!r}")
+        return port
+
+    def _remote_host(self) -> str:
+        if self.host.startswith("-") or (self.username and self.username.startswith("-")):
+            raise ValueError("SSH host/username must not start with '-'")
+        return f"{self.username}@{self.host}" if self.username else self.host
+
     def connect(self) -> bool:
         return True
 
@@ -331,12 +357,14 @@ class RsyncTransport(SyncTransport):
     def upload(self, local_path: Path, remote_path: str) -> bool:
         import subprocess
 
-        remote = f"{self.username}@{self.host}:{remote_path}" if self.username else f"{self.host}:{remote_path}"
+        port = self._validated_port()
+        remote = f"{self._remote_host()}:{remote_path}"
 
         cmd = [
             "rsync",
             "-avz",
-            "-e", f"ssh -p {self.port}",
+            "-e", f"ssh -p {port}",
+            "--",
             str(local_path),
             remote,
         ]
@@ -351,12 +379,14 @@ class RsyncTransport(SyncTransport):
     def download(self, remote_path: str, local_path: Path) -> bool:
         import subprocess
 
-        remote = f"{self.username}@{self.host}:{remote_path}" if self.username else f"{self.host}:{remote_path}"
+        port = self._validated_port()
+        remote = f"{self._remote_host()}:{remote_path}"
 
         cmd = [
             "rsync",
             "-avz",
-            "-e", f"ssh -p {self.port}",
+            "-e", f"ssh -p {port}",
+            "--",
             remote,
             str(local_path),
         ]
@@ -369,15 +399,18 @@ class RsyncTransport(SyncTransport):
             return False
 
     def list_remote(self, path: str) -> List[str]:
+        import shlex
         import subprocess
 
-        remote = f"{self.username}@{self.host}:{path}" if self.username else f"{self.host}:{path}"
+        port = self._validated_port()
+        remote = self._remote_host()
 
         cmd = [
             "ssh",
-            "-p", str(self.port),
+            "-p", str(port),
+            "--",
             remote,
-            f"ls {path}",
+            f"ls -- {shlex.quote(path)}",
         ]
 
         try:

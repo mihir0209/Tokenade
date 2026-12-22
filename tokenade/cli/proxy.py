@@ -6,6 +6,7 @@ import time
 import webbrowser
 import threading
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger("tokenade")
 
@@ -122,7 +123,7 @@ def cmd_proxy_legacy(args):
 
         # Session rotation mode
         if args.rotate:
-            from tokenade.core.refresh.rotator import SessionRotator
+            from tokenade.core.refresh.session_rotator import SessionRotator
 
             print(f"\n{'=' * 60}")
             print(f"TOKENADE - Session Rotation ({len(sessions)} sessions)")
@@ -191,17 +192,25 @@ def cmd_proxy_legacy(args):
 
     # Decrypt if password provided
     decrypt_password = getattr(args, 'decrypt_password', None)
+    temp_dir_to_clean: Optional[Path] = None
     if decrypt_password:
+        import os
         import tempfile
         try:
             from tokenade.core.crypto.at_rest import load_encrypted
             session_data = load_encrypted(str(session_file), password=decrypt_password)
-            temp_path = Path(tempfile.mktemp(suffix='.tokenade'))
-            with open(temp_path, 'w') as f:
+            temp_dir_to_clean = Path(tempfile.mkdtemp(prefix="tokenade-proxy-"))
+            os.chmod(temp_dir_to_clean, 0o700)
+            temp_path = temp_dir_to_clean / "session.tokenade"
+            fd = os.open(str(temp_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(session_data, f)
             session_file = temp_path
             print(" Decrypted session with password")
         except Exception as e:
+            if temp_dir_to_clean is not None:
+                import shutil
+                shutil.rmtree(temp_dir_to_clean, ignore_errors=True)
             print(f"[ERROR] Decryption failed: {e}")
             return
 
@@ -299,10 +308,9 @@ def cmd_proxy_legacy(args):
                 if args.host == "0.0.0.0":
                     import socket
                     try:
-                        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                        s.connect(("8.8.8.8", 80))
-                        bind_ip = s.getsockname()[0]
-                        s.close()
+                        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                            s.connect(("8.8.8.8", 80))
+                            bind_ip = s.getsockname()[0]
                     except Exception:
                         bind_ip = "127.0.0.1"
                 else:
@@ -356,3 +364,7 @@ def cmd_proxy_legacy(args):
             print(f"[ERROR] Proxy failed: {e}")
             print("   Check logs for details: ~/.tokenade/logs/")
         raise SystemExit(1) from e
+    finally:
+        if temp_dir_to_clean is not None:
+            import shutil
+            shutil.rmtree(temp_dir_to_clean, ignore_errors=True)

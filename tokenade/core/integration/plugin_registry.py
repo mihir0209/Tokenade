@@ -570,6 +570,16 @@ class PluginRegistry:
         elif re.match(r"^[\w\-]+/[\w\-]+$", repo_url):
             repo_url = f"https://github.com/{repo_url}"
 
+        if repo_url.startswith("-") or not (
+            repo_url.startswith(("https://", "ssh://"))
+            or re.match(r"^[\w.\-]+@[\w.\-]+:[\w./\-]+$", repo_url)
+        ):
+            logger.error(f"Refusing unsafe git repository URL: {repo_url}")
+            return False
+        if branch and branch.startswith("-"):
+            logger.error(f"Refusing unsafe git branch name: {branch}")
+            return False
+
         logger.info(f"Installing plugin from git source: {repo_url}")
 
         with tempfile.TemporaryDirectory(prefix="tokenade-git-plugin-") as tmp_dir:
@@ -577,7 +587,7 @@ class PluginRegistry:
             cmd = ["git", "clone", "--depth", "1"]
             if branch:
                 cmd.extend(["-b", branch])
-            cmd.extend([repo_url, str(tmp_path)])
+            cmd.extend(["--", repo_url, str(tmp_path)])
 
             try:
                 subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
@@ -587,10 +597,11 @@ class PluginRegistry:
 
             source_root = tmp_path
             if subdirectory:
-                source_root = tmp_path / subdirectory
-                if not source_root.is_dir():
-                    logger.error(f"Specified subdirectory '{subdirectory}' not found in repo")
+                candidate = (tmp_path / subdirectory).resolve()
+                if not candidate.is_relative_to(tmp_path.resolve()) or not candidate.is_dir():
+                    logger.error(f"Specified subdirectory '{subdirectory}' is invalid or not found in repo")
                     return False
+                source_root = candidate
 
             # Check if source_root is a single plugin or a collection of plugins
             if (source_root / "plugin.json").is_file():
@@ -635,8 +646,14 @@ class PluginRegistry:
         for path in src_dir.rglob("*"):
             if any(part in skip_names or part.endswith(".pyc") for part in path.parts):
                 continue
+            if path.is_symlink():
+                logger.warning(f"Skipping symlink in plugin package: {path}")
+                continue
             rel = path.relative_to(src_dir)
             dst = target_dir / rel
+            if not dst.resolve().is_relative_to(target_dir.resolve()):
+                logger.error(f"Refusing path outside plugin directory: {rel}")
+                return False
             if path.is_dir():
                 dst.mkdir(parents=True, exist_ok=True)
             elif path.is_file():
@@ -648,8 +665,15 @@ class PluginRegistry:
 
     def uninstall(self, plugin_name: str) -> bool:
         """Remove an installed plugin."""
-        plugin_dir = self.plugins_dir / plugin_name
-        if not plugin_dir.exists():
+        from tokenade.core.integration.plugin_security import SecurityValidator, PluginSecurityError
+
+        try:
+            plugin_dir = SecurityValidator.sanitize_plugin_path(self.plugins_dir, plugin_name)
+        except PluginSecurityError as e:
+            logger.error(f"Refusing unsafe plugin name for uninstall: {e}")
+            return False
+
+        if not plugin_dir.exists() or plugin_dir.is_symlink():
             logger.warning(f"Plugin not installed: {plugin_name}")
             return False
 
@@ -891,7 +915,14 @@ class PluginRegistry:
             reg_name = plugin.get("_registry", "")
             registry = self.get_registry(reg_name) or self._registries[0] if self._registries else None
 
-        plugin_dir = self.plugins_dir / name
+        from tokenade.core.integration.plugin_security import SecurityValidator, PluginSecurityError
+
+        try:
+            plugin_dir = SecurityValidator.sanitize_plugin_path(self.plugins_dir, name)
+        except PluginSecurityError as e:
+            logger.error(f"Refusing unsafe plugin name '{name}': {e}")
+            return False
+
         plugin_dir.mkdir(parents=True, exist_ok=True)
 
         core_files = ["plugin.json", "plugin.py", "site_config.json"]
@@ -902,6 +933,16 @@ class PluginRegistry:
             return self._copy_plugin_local(name, all_files, registry, plugin_dir)
         return self._download_plugin_remote(name, all_files, plugin_dir)
 
+    @staticmethod
+    def _safe_plugin_file(target_dir: Path, filename: str) -> Optional[Path]:
+        if not filename or filename.startswith(("/", "\\")) or "\x00" in filename:
+            return None
+        base = target_dir.resolve()
+        candidate = (base / filename).resolve()
+        if not candidate.is_relative_to(base) or candidate == base:
+            return None
+        return candidate
+
     def _copy_plugin_local(
         self, name: str, files: List[str], registry: Dict, target_dir: Path
     ) -> bool:
@@ -911,8 +952,16 @@ class PluginRegistry:
         ``sites/*.json`` are included. Explicit ``files`` remain a fallback
         for partial layouts.
         """
-        src_dir = Path(registry["source"]) / "plugins" / name
-        if not src_dir.exists():
+        from tokenade.core.integration.plugin_security import SecurityValidator, PluginSecurityError
+
+        plugins_root = Path(registry["source"]) / "plugins"
+        try:
+            src_dir = SecurityValidator.sanitize_plugin_path(plugins_root, name)
+        except PluginSecurityError as e:
+            logger.error(f"Refusing unsafe local plugin name '{name}': {e}")
+            return False
+
+        if not src_dir.exists() or src_dir.is_symlink():
             logger.error(f"Plugin source not found in local registry: {src_dir}")
             return False
 
@@ -920,12 +969,19 @@ class PluginRegistry:
             logger.error(f"Required plugin.json/plugin.py missing in {src_dir}")
             return False
 
+        target_resolved = target_dir.resolve()
         skip_names = {"__pycache__", ".pytest_cache", ".git", ".mypy_cache", "node_modules"}
         for path in src_dir.rglob("*"):
             if any(part in skip_names or part.endswith(".pyc") for part in path.parts):
                 continue
+            if path.is_symlink():
+                logger.warning(f"Skipping symlink in local plugin: {path}")
+                continue
             rel = path.relative_to(src_dir)
             dst = target_dir / rel
+            if not dst.resolve().is_relative_to(target_resolved):
+                logger.error(f"Refusing path outside plugin directory: {rel}")
+                return False
             if path.is_dir():
                 dst.mkdir(parents=True, exist_ok=True)
             elif path.is_file():
@@ -934,9 +990,12 @@ class PluginRegistry:
 
         # Ensure any explicitly listed files were considered (compat)
         for filename in files:
-            src = src_dir / filename
-            if src.is_file():
-                dst = target_dir / filename
+            src = self._safe_plugin_file(src_dir, filename)
+            dst = self._safe_plugin_file(target_dir, filename)
+            if src is None or dst is None:
+                logger.error(f"Refusing unsafe plugin file path: {filename!r}")
+                return False
+            if src.is_file() and not src.is_symlink():
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
         return True
@@ -952,8 +1011,11 @@ class PluginRegistry:
 
         base_url = f"{reg_source}/plugins/{name}"
         for filename in files:
+            target_path = self._safe_plugin_file(target_dir, filename)
+            if target_path is None:
+                logger.error(f"Refusing unsafe remote plugin file path: {filename!r}")
+                return False
             file_url = f"{base_url}/{filename}"
-            target_path = target_dir / filename
             try:
                 req = urllib.request.Request(file_url, headers={"User-Agent": "Tokenade/2.0"})
                 with urllib.request.urlopen(req, timeout=30) as resp:
