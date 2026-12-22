@@ -345,6 +345,8 @@ class SessionPackager:
                 logger.info(f"Session saved (encrypted): {path}")
                 return result
             except ValueError as e:
+                if encrypt is True:
+                    raise
                 logger.warning(f"Encryption failed, saving plaintext: {e}")
 
         # Atomic write: never truncate the real file until JSON serializes cleanly.

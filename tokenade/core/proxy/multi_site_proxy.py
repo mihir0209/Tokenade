@@ -50,10 +50,8 @@ class SharedConnectionPool:
         async with self._lock:
             if self._session is None or self._session.closed:
                 connector = aiohttp.TCPConnector(
-                    ssl=False,
                     limit=self._max_connections,
                     limit_per_host=self._max_per_host,
-                    enable_cleanup_closed=True,
                 )
                 timeout = aiohttp.ClientTimeout(total=self._timeout, connect=10)
                 self._session = aiohttp.ClientSession(

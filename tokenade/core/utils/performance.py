@@ -217,10 +217,10 @@ class ConnectionPool:
         connector = aiohttp.TCPConnector(
             ssl=None,
             limit=1,
-            enable_cleanup_closed=True,
         )
         timeout = aiohttp.ClientTimeout(total=self._connection_timeout)
         session = aiohttp.ClientSession(connector=connector, timeout=timeout)
+        session._created_at = time.time()  # type: ignore[attr-defined]
         return session
 
     async def _wait_for_connection(self, host: str) -> Any:
@@ -230,7 +230,7 @@ class ConnectionPool:
 
         while time.time() - start < timeout:
             if host in self._connections and self._connections[host]:
-                return await self.release(host, self._connections[host].pop())
+                return self._connections[host].pop()
             await asyncio.sleep(0.1)
 
         raise TimeoutError(f"Timeout waiting for connection to {host}")
@@ -248,10 +248,14 @@ class ConnectionPool:
         now = time.time()
         for host in list(self._connections.keys()):
             conns = self._connections[host]
-            self._connections[host] = [
-                c for c in conns
-                if now - getattr(c, '_created_at', now) < self._idle_timeout
-            ]
+            keep = []
+            for c in conns:
+                if now - getattr(c, '_created_at', now) < self._idle_timeout:
+                    keep.append(c)
+                else:
+                    await self._close_connection(c)
+                    self._stats["closed"] += 1
+            self._connections[host] = keep
 
     @property
     def stats(self) -> Dict:

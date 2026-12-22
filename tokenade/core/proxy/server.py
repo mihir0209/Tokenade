@@ -129,6 +129,10 @@ class TokenadeProxy:
         if not url:
             return await handle_browse_page(self, request)
 
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+        if not is_safe_url(url):
+            return web.Response(text="Blocked: URL targets an internal or unsupported address", status=403)
+
         self.stats["requests"] += 1
         try:
             logger.debug(f"Browsing: {url}")

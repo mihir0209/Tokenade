@@ -48,8 +48,8 @@ def tokenade_to_storage_state(
     # Handle encrypted files
     if session.get("encrypted") and password:
         try:
-            from tokenade.core.crypto.at_rest import decrypt_session
-            session = decrypt_session(session, password)
+            from tokenade.core.crypto.at_rest import decrypt_session_data
+            session = decrypt_session_data(session, password)
         except Exception as e:
             raise ValueError(f"Decryption failed: {e}")
 

@@ -271,13 +271,8 @@ class EncryptedAuditLogger:
                 "checksum": self._compute_checksum(entry_data),
             }
 
-        except ImportError:
-            logger.warning("cryptography not installed, storing plaintext")
-            return {
-                "iv": "",
-                "data": base64.b64encode(json.dumps(entry_data).encode()).decode(),
-                "checksum": self._compute_checksum(entry_data),
-            }
+        except ImportError as e:
+            raise RuntimeError("cryptography is required for encrypted audit logs") from e
 
     def _decrypt_entry(self, encrypted_data: Dict[str, str], key: Optional[bytes] = None) -> Optional[Dict[str, Any]]:
         """Decrypt an audit entry."""
@@ -294,9 +289,8 @@ class EncryptedAuditLogger:
 
             return json.loads(plaintext)
 
-        except ImportError:
-            logger.warning("cryptography not installed, reading plaintext")
-            return json.loads(base64.b64decode(encrypted_data["data"]))
+        except ImportError as e:
+            raise RuntimeError("cryptography is required for encrypted audit logs") from e
 
         except Exception as e:
             logger.error(f"Failed to decrypt audit entry: {e}")

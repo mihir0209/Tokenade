@@ -79,7 +79,6 @@ async def forward_request(
                     ssl=None,
                     limit=100,
                     limit_per_host=30,
-                    enable_cleanup_closed=True
                 )
                 timeout = aiohttp.ClientTimeout(total=30, connect=10)
                 proxy._http_session = aiohttp.ClientSession(

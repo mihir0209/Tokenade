@@ -44,7 +44,7 @@ def cmd_batch_export(args: argparse.Namespace) -> None:
             for item in result.failures:
                 print(f"   - {item['item']['browser']}: {item['error']}")
 
-    sys.exit(0 if result.failures == 0 else 1)
+    sys.exit(0 if not result.failures else 1)
 
 
 def cmd_batch_load(args: argparse.Namespace) -> None:
@@ -81,7 +81,7 @@ def cmd_batch_load(args: argparse.Namespace) -> None:
             for item in result.failures:
                 print(f"   - {item['item']['session_file']}: {item['error']}")
 
-    sys.exit(0 if result.failures == 0 else 1)
+    sys.exit(0 if not result.failures else 1)
 
 
 def cmd_batch_refresh(args: argparse.Namespace) -> None:
@@ -117,7 +117,7 @@ def cmd_batch_refresh(args: argparse.Namespace) -> None:
             for item in result.failures:
                 print(f"   - {item['item']['session_file']}: {item['error']}")
 
-    sys.exit(0 if result.failures == 0 else 1)
+    sys.exit(0 if not result.failures else 1)
 
 
 def register_batch_commands(subparsers: argparse._SubParsersAction) -> None:

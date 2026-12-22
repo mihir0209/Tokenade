@@ -155,13 +155,13 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
 
-      - name: Install safety
-        run: pip install safety
+      - name: Install package and pip-audit
+        run: |
+          pip install -e .
+          pip install pip-audit
 
-      - name: Run safety check
-        run: safety check --full-report
-        env:
-          SAFETY_API_KEY: ${{ secrets.SAFETY_API_KEY }}
+      - name: Run dependency audit
+        run: pip-audit --strict
 
   build:
     name: Build Package

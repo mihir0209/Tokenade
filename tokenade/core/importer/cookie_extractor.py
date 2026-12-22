@@ -457,7 +457,6 @@ class CookieExtractor:
                         else:
                             decrypted = crypto.decrypt_cookie(encrypted_value, b"peanuts")
                     except Exception as e:
-                        decrypt_failed += 1
                         logger.warning(f"Decryption error for cookie '{name}' on {host_key}: {e}")
                         decrypted = None
 
