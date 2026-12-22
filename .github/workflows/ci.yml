@@ -35,7 +35,7 @@ jobs:
           flake8 tests --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F821,F401,F811,E401,E704
 
   test:
-    name: Test (Python ${{ env.PYTHON_DEFAULT }}, ubuntu-latest)
+    name: Test (Python 3.12, ubuntu-latest)
     runs-on: ubuntu-latest
     needs: lint
     timeout-minutes: 10
@@ -84,7 +84,7 @@ jobs:
           retention-days: 30
 
   test-macos:
-    name: Test (Python ${{ env.PYTHON_DEFAULT }}, macos-latest)
+    name: Test (Python 3.12, macos-latest)
     runs-on: macos-latest
     needs: lint
     timeout-minutes: 10
