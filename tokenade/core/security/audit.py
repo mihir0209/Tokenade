@@ -450,6 +450,22 @@ class LDAPAuthenticator:
             logger.error(f"Failed to create LDAP connection: {e}")
             return None
 
+    @staticmethod
+    def _escape_ldap_filter(value: str) -> str:
+        """Escape an LDAP search filter value per RFC 4515."""
+        try:
+            from ldap3.utils.conv import escape_filter_chars
+
+            return escape_filter_chars(value)
+        except ImportError:
+            return (
+                value.replace("\\", "\\5c")
+                .replace("*", "\\2a")
+                .replace("(", "\\28")
+                .replace(")", "\\29")
+                .replace("\x00", "\\00")
+            )
+
     def authenticate(self, username: str, password: str) -> bool:
         """
         Authenticate a user via LDAP bind.
@@ -482,7 +498,9 @@ class LDAPAuthenticator:
                 auto_bind=True,
             )
 
-            search_filter = self.config.user_search_filter.format(username=username)
+            search_filter = self.config.user_search_filter.format(
+                username=self._escape_ldap_filter(username)
+            )
             conn.search(
                 search_base=self.config.user_search_base,
                 search_filter=search_filter,
@@ -526,14 +544,14 @@ class LDAPAuthenticator:
             return []
 
         try:
-            pass
-
             conn = self._get_connection()
             if conn is None:
                 return []
 
             # Get user DN first
-            search_filter = self.config.user_search_filter.format(username=username)
+            search_filter = self.config.user_search_filter.format(
+                username=self._escape_ldap_filter(username)
+            )
             conn.search(
                 search_base=self.config.user_search_base,
                 search_filter=search_filter,
@@ -547,7 +565,9 @@ class LDAPAuthenticator:
             user_dn = str(conn.entries[0].entry_dn)
 
             # Search for groups
-            group_filter = self.config.group_search_filter.format(user_dn=user_dn)
+            group_filter = self.config.group_search_filter.format(
+                user_dn=self._escape_ldap_filter(user_dn)
+            )
             conn.search(
                 search_base=self.config.group_search_base,
                 search_filter=group_filter,

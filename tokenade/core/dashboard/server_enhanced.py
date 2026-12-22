@@ -104,7 +104,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        content_length = int(self.headers.get("Content-Length", 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            self._send_json({"error": "Invalid Content-Length"}, 400)
+            return
+        if content_length < 0 or content_length > 1048576:
+            self._send_json({"error": "Invalid request body size"}, 413 if content_length > 1048576 else 400)
+            return
         body = self.rfile.read(content_length) if content_length > 0 else b""
 
         try:
@@ -142,12 +149,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _handle_login(self, data: Dict):
         """Handle login request."""
-        username = data.get("username", "")
-        password = data.get("password", "")
+        import hmac
+
+        username = str(data.get("username", ""))
+        password = str(data.get("password", ""))
+        expected_pw = self.dashboard.config.password or ""
 
         if (
-            username == self.dashboard.config.username
-            and password == self.dashboard.config.password
+            expected_pw
+            and hmac.compare_digest(username, self.dashboard.config.username)
+            and hmac.compare_digest(password, expected_pw)
         ):
 
             token = secrets.token_urlsafe(32)
@@ -215,11 +226,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _serve_stats(self):
         """Serve statistics."""
+        if self.dashboard and self.dashboard.config.require_auth:
+            if not self._check_auth():
+                self._send_json({"error": "Unauthorized"}, 401)
+                return
         stats = self.dashboard.get_stats()
         self._send_json(stats)
 
     def _serve_config(self):
         """Serve dashboard config."""
+        if self.dashboard and self.dashboard.config.require_auth:
+            if not self._check_auth():
+                self._send_json({"error": "Unauthorized"}, 401)
+                return
         config = self.dashboard.config.to_dict()
         self._send_json(config)
 
@@ -513,6 +532,7 @@ class DashboardServer:
         """Stop the dashboard server."""
         if self._server:
             self._server.shutdown()
+            self._server.server_close()
             self._server = None
 
     def get_sessions(self) -> List[Dict]:

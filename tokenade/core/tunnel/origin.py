@@ -132,9 +132,11 @@ class OriginEndpoint:
             await self._on_echo(frame)
 
     async def _on_pair(self, frame: dict) -> None:
+        import hmac
+
         consumer = str(frame.get("consumer", ""))
         token = str(frame.get("token", ""))
-        if token and token in self.consumer_tokens:
+        if token and any(hmac.compare_digest(token, t) for t in self.consumer_tokens):
             self._approved.add(consumer)
             await self._send({"t": "paired", "consumer": consumer})
             logger.info("origin approved consumer %s", consumer)

@@ -41,22 +41,40 @@ class TokenadeAPIServer:
 
     def _check_auth(self, request) -> bool:
         """Check API key authentication."""
+        import hmac
+
         if not self.config.api_key:
             return True
 
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
-            return auth_header[7:] == self.config.api_key
+            return hmac.compare_digest(auth_header[7:], self.config.api_key)
 
         api_key = request.headers.get("X-API-Key", "")
-        return api_key == self.config.api_key
+        return bool(api_key) and hmac.compare_digest(api_key, self.config.api_key)
 
-    def _json_response(self, data: Dict, status: int = 200):
-        """Create a JSON response with CORS headers."""
+    def _resolve_session_file(self, session_id: str) -> Optional[Path]:
+        if not session_id or any(ch in session_id for ch in ("/", "\\", "*", "?", "[", "]", "\x00")) or session_id in (".", ".."):
+            return None
+        base = self.sessions_dir.resolve()
+        for candidate_name in (f"{session_id}.tokenade", f"{session_id}.json", session_id):
+            candidate = (base / candidate_name).resolve()
+            if candidate.is_relative_to(base) and candidate.is_file():
+                return candidate
+        return None
+
+    def _json_response(self, data: Dict, status: int = 200, request=None):
+        """Create a JSON response with configured CORS headers."""
         from aiohttp import web
 
         response = web.json_response(data, status=status)
-        response.headers["Access-Control-Allow-Origin"] = "*"
+        origins = self.config.cors_origins or []
+        req_origin = request.headers.get("Origin", "") if request is not None else ""
+        if "*" in origins:
+            response.headers["Access-Control-Allow-Origin"] = "*"
+        elif req_origin and req_origin in origins:
+            response.headers["Access-Control-Allow-Origin"] = req_origin
+            response.headers["Vary"] = "Origin"
         response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-API-Key"
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
         return response
@@ -95,13 +113,11 @@ class TokenadeAPIServer:
             return self._error_response("Unauthorized", 401)
 
         session_id = request.match_info["id"]
-
-        session_files = list(self.sessions_dir.glob(f"*{session_id}*"))
-        if not session_files:
+        session_file = self._resolve_session_file(session_id)
+        if session_file is None:
             return self._error_response("Session not found", 404)
 
-        session_file = session_files[0]
-        with open(session_file) as f:
+        with open(session_file, encoding="utf-8") as f:
             session = json.load(f)
 
         return self._json_response({
@@ -116,12 +132,11 @@ class TokenadeAPIServer:
             return self._error_response("Unauthorized", 401)
 
         session_id = request.match_info["id"]
-        session_files = list(self.sessions_dir.glob(f"*{session_id}*"))
-
-        if not session_files:
+        session_file = self._resolve_session_file(session_id)
+        if session_file is None:
             return self._error_response("Session not found", 404)
 
-        session_files[0].unlink()
+        session_file.unlink()
         return self._json_response({"deleted": True})
 
     async def _handle_health_check(self, request):
@@ -150,16 +165,25 @@ class TokenadeAPIServer:
         except Exception:
             return self._error_response("Invalid JSON")
 
-        browser = data.get("browser", "chrome")
+        browser = str(data.get("browser", "chrome"))
         domains = data.get("domains", [])
         output = data.get("output")
+
+        if browser.startswith("-"):
+            return self._error_response("Invalid browser name", 400)
+        if not isinstance(domains, list) or any(str(d).startswith("-") for d in domains):
+            return self._error_response("Invalid domains list", 400)
 
         import subprocess
         cmd = ["tokenade", "export", "--browser-name", browser]
         if domains:
-            cmd.extend(["--domains", ",".join(domains)])
+            cmd.extend(["--domains", ",".join(str(d) for d in domains)])
         if output:
-            cmd.extend(["-o", output])
+            out_str = str(output)
+            out_path = (self.sessions_dir / out_str).resolve()
+            if out_str.startswith("-") or not out_path.is_relative_to(self.sessions_dir.resolve()):
+                return self._error_response("Output path must reside inside sessions_dir", 400)
+            cmd.extend(["-o", str(out_path)])
 
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
 
@@ -185,12 +209,24 @@ class TokenadeAPIServer:
         if not session_file:
             return self._error_response("session_file required")
 
+        sf_str = str(session_file)
+        sf_path = (self.sessions_dir / sf_str).resolve()
+        if sf_str.startswith("-") or not sf_path.is_relative_to(self.sessions_dir.resolve()) or not sf_path.is_file():
+            return self._error_response("Invalid session_file", 400)
+
         import subprocess
-        cmd = ["tokenade", "share", "-s", session_file]
+        cmd = ["tokenade", "share", "-s", str(sf_path)]
         if password:
-            cmd.extend(["--password", password])
+            pw_str = str(password)
+            if pw_str.startswith("-"):
+                return self._error_response("Invalid password format", 400)
+            cmd.extend(["--password", pw_str])
         if expiry_hours:
-            cmd.extend(["--expiry", str(expiry_hours)])
+            try:
+                exp = int(expiry_hours)
+            except (TypeError, ValueError):
+                return self._error_response("Invalid expiry_hours", 400)
+            cmd.extend(["--expiry", str(exp)])
 
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
 
@@ -319,7 +355,14 @@ class TokenadeAPIServer:
 
         from tokenade.core.monitoring.session_monitor import SessionMonitor, MonitorConfig
 
-        sessions_dir = data.get("sessions_dir", str(self.sessions_dir))
+        req_sessions_dir = data.get("sessions_dir")
+        if req_sessions_dir is not None:
+            candidate = Path(str(req_sessions_dir)).expanduser().resolve()
+            if not candidate.is_relative_to(self.sessions_dir.resolve()):
+                return self._error_response("sessions_dir must reside inside configured sessions_dir", 400)
+            sessions_dir = str(candidate)
+        else:
+            sessions_dir = str(self.sessions_dir)
         interval = data.get("interval", 60)
 
         config = MonitorConfig(
@@ -350,7 +393,18 @@ class TokenadeAPIServer:
     async def _handle_options(self, request):
         """Handle CORS preflight."""
         from aiohttp import web
-        return web.Response(status=204)
+        headers = {
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, X-API-Key",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+        }
+        origins = self.config.cors_origins or []
+        req_origin = request.headers.get("Origin", "")
+        if "*" in origins:
+            headers["Access-Control-Allow-Origin"] = "*"
+        elif req_origin and req_origin in origins:
+            headers["Access-Control-Allow-Origin"] = req_origin
+            headers["Vary"] = "Origin"
+        return web.Response(status=204, headers=headers)
 
     async def _handle_dashboard(self, request):
         """Serve the web dashboard."""
@@ -388,29 +442,34 @@ class TokenadeAPIServer:
         self._app.router.add_get("/dashboard", self._handle_dashboard)
         self._app.router.add_get("/dashboard/", self._handle_dashboard)
 
-        self._app.router.add_route("*", "/api/{tail:.*}", self._handle_options)
+        self._app.router.add_route("OPTIONS", "/api/{tail:.*}", self._handle_options)
 
         return self._app
 
     async def _handle_sync_list(self, request):
         """List sync targets."""
-        from aiohttp import web
+        if not self._check_auth(request):
+            return self._error_response("Unauthorized", 401)
         from tokenade.core.importer.session_sync import SessionSyncDaemon
         daemon = SessionSyncDaemon.load_config()
         targets = daemon.get_status()
-        return web.json_response({"targets": targets})
+        return self._json_response({"targets": targets}, request=request)
 
     async def _handle_sync_run(self, request):
         """Run one-time sync."""
-        from aiohttp import web
+        if not self._check_auth(request):
+            return self._error_response("Unauthorized", 401)
         from tokenade.core.importer.session_sync import SessionSyncDaemon
         daemon = SessionSyncDaemon.load_config()
         results = daemon.check_once()
-        return web.json_response({"results": results})
+        return self._json_response({"results": results}, request=request)
 
     async def start(self):
         """Start the API server."""
         from aiohttp import web
+
+        if not self.config.api_key and self.config.host not in ("127.0.0.1", "localhost", "::1"):
+            logger.warning("API server binding to %s without api_key configured", self.config.host)
 
         app = self.create_app()
         self._runner = web.AppRunner(app)

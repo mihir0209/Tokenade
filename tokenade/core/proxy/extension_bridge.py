@@ -25,13 +25,37 @@ class BridgeMessage:
 class ExtensionBridge:
     """WebSocket bridge between browser extension and proxy."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 9223):
+    def __init__(self, host: str = "127.0.0.1", port: int = 9223, auth_token: Optional[str] = None):
         self.host = host
         self.port = port
+        self.auth_token = auth_token
         self._clients: Set = set()
         self._message_handlers: Dict[str, Callable] = {}
         self._session_callback: Optional[Callable] = None
         self._running = False
+
+    @staticmethod
+    def _is_allowed_origin(origin: str) -> bool:
+        if not origin:
+            return True
+        lower = origin.lower()
+        if lower.startswith(("chrome-extension://", "moz-extension://")):
+            return True
+        from urllib.parse import urlparse
+        parsed = urlparse(origin)
+        return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+
+    def _is_authorized(self, websocket) -> bool:
+        if not self.auth_token:
+            return True
+        import hmac
+        headers = getattr(websocket, "request_headers", None)
+        if headers is None and getattr(websocket, "request", None) is not None:
+            headers = getattr(websocket.request, "headers", {})
+        auth = (headers or {}).get("Authorization", "")
+        if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), self.auth_token):
+            return True
+        return False
 
     def on_message(self, msg_type: str, handler: Callable):
         """Register a message handler for a specific message type."""
@@ -52,6 +76,19 @@ class ExtensionBridge:
         self._running = True
 
         async def handle_client(websocket, path=None):
+            headers = getattr(websocket, "request_headers", None)
+            if headers is None and getattr(websocket, "request", None) is not None:
+                headers = getattr(websocket.request, "headers", {})
+            origin = (headers or {}).get("Origin", "")
+            if origin and not self._is_allowed_origin(origin):
+                logger.warning("Rejected WebSocket connection from disallowed origin: %s", origin)
+                await websocket.close(code=1008, reason="Disallowed origin")
+                return
+            if not self._is_authorized(websocket):
+                logger.warning("Rejected unauthorized WebSocket connection")
+                await websocket.close(code=1008, reason="Unauthorized")
+                return
+
             self._clients.add(websocket)
             logger.info(f"Extension connected: {websocket.remote_address}")
 

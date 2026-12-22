@@ -59,6 +59,7 @@ class TokenGatedEgressProxy:
         host: str = "127.0.0.1",
         port: int = 0,
         live_oracle: bool = False,
+        allow_private_echo: bool = False,
     ):
         self.consumer_tokens = set(consumer_tokens or [])
         self.snapshot_values = dict(snapshot_values or {})
@@ -66,6 +67,7 @@ class TokenGatedEgressProxy:
         self.echo_timeout = echo_timeout
         self.host = host
         self.port = port
+        self.allow_private_echo = allow_private_echo
         self._server = None
         self._client_tasks: Set[asyncio.Task] = set()
         self._live = None
@@ -119,6 +121,8 @@ class TokenGatedEgressProxy:
     # -- request handling --
 
     def _bearer_ok(self, head: bytes) -> bool:
+        import hmac
+
         try:
             text = head.decode("latin-1")
         except UnicodeDecodeError:
@@ -126,9 +130,23 @@ class TokenGatedEgressProxy:
         for line in text.split("\r\n")[1:]:
             if line.lower().startswith("proxy-authorization:"):
                 scheme, _, credential = line.split(":", 1)[1].strip().partition(" ")
-                if scheme.lower() == "bearer" and credential.strip() in self.consumer_tokens:
-                    return True
+                if scheme.lower() == "bearer":
+                    candidate = credential.strip()
+                    if any(hmac.compare_digest(candidate, tok) for tok in self.consumer_tokens):
+                        return True
         return False
+
+    @staticmethod
+    def _strip_proxy_auth(head: bytes) -> bytes:
+        sep = head.find(b"\r\n\r\n")
+        if sep == -1:
+            return head
+        lines = head[:sep].split(b"\r\n")
+        kept = [lines[0]] + [
+            line for line in lines[1:]
+            if not line.lower().startswith(b"proxy-authorization:")
+        ]
+        return b"\r\n".join(kept) + b"\r\n\r\n" + head[sep + 4:]
 
     async def _handle(self, reader, writer) -> None:
         try:
@@ -184,18 +202,28 @@ class TokenGatedEgressProxy:
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 await writer.drain()
                 return
-            writer2.write(head)
+            writer2.write(self._strip_proxy_auth(head))
             await writer2.drain()
             await self._pipe(reader, writer, reader2, writer2)
 
     async def _serve_echo(self, writer, target: str) -> None:
         """GET http://tokenade.echo/?url=<responder> → origin-fetched body."""
         import urllib.request
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
 
         query = parse_qs(urlparse(target).query)
         url = (query.get("url") or [""])[0]
         if not url:
             writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            await writer.drain()
+            return
+        parsed_url = urlparse(url)
+        if parsed_url.scheme.lower() not in ("http", "https") or (
+            not self.allow_private_echo and not is_safe_url(url)
+        ):
+            body = b'{"error": "blocked URL"}'
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
+                         + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
             await writer.drain()
             return
         loop = asyncio.get_running_loop()
