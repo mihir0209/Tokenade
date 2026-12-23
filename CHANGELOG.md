@@ -4,6 +4,24 @@ All notable changes to Tokenade will be documented in this file.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.1] - 2026-12-23
+
+### Security
+- **Crypto & credentials** (#3, #5, #7): Upgraded `CredentialManager` (`TKCRED2\x00`) and `SecureSessionStorage` (v2) to PBKDF2-HMAC-SHA256 with 600,000 iterations (retaining legacy read compatibility); switched `MacCookieCrypto` to `decrypt_and_verify`; made encryption helpers fail closed across packaging, sharing, URL shortening, and encrypted audit logs; hardened `extension/crypto.js` with v1 HMAC verification, unknown-version rejection, and minimum-length checks.
+- **Proxies, API, tunnel & bridges** (#5, #6, #7): Restored TLS verification (`ssl=False` removed); restricted CORS and prevented path traversal across `cdp_routing`, `PluginRegistry`, `BrowserProfiles`, and `api/server.py`; enforced constant-time auth checks, `RejectPolicy` + `shlex.quote()` on SSH sync, `0o700`/`0o600` temp file handling, `is_safe_url()` SSRF guards (including `GET /browse` and `tokenade.echo`), `Proxy-Authorization` stripping, opaque relay consumer IDs, `ExtensionBridge` origin/token checks, `1 MiB` request body caps, and RFC 4515 LDAP filter escaping.
+- **Browser extension** (#7): Replaced dynamic `innerHTML` sinks with DOM text APIs, scoped storage injection to matching origins, failed closed on passworded non-`tokenade` exports and clipboard copy, guarded `postMessage` handlers against non-object/cross-origin events, checked `chrome.runtime.lastError`, and restricted `SEND_TO_PROXY` to loopback URLs.
+
+### Fixed
+- **Runtime & reliability** (#2, #5, #6, #7): Fixed `profile_manager._count_cookies` creating missing SQLite files and leaking connections on Windows; fixed `session_export --encrypt-password` to use `save_encrypted` without double-encryption; removed unused `cdp_cmd` import in `session_daemon.py`; kept `cmd_serve` running cleanly until shutdown; fixed `POST /api/sessions` routing to store sessions; stripped Firefox/Chrome incompatible keys in `extension_bundler.py`; fixed stale import state and download URL revocation in `extension/popup.js`; fixed `session_state`, `performance` pooling, `cookie_extractor`, `profile_cloner` SameSite mapping, and `dashboard/server_enhanced.py` socket closing.
+- **CI, packaging & tests** (#2, #4, #5, #6, #7): Resolved lint and cross-platform test suite failures (Windows 8.3 paths, `/nonexistent` collisions, optional `textual`/`rich` guards); enabled `F821`/`F811` in `flake8`; replaced deprecated `safety check` with `pip-audit --skip-editable`; decoupled optional macOS CI from required package builds (now gating Windows); hardened `battle.yml` (shell injection + Firefox install), `release.yml` (Python 3.12, tag-vs-package version check, wheel checks), and `stealth.yml`.
+- **Docker, Kubernetes & tooling** (#3, #4, #7): Fixed `Dockerfile`, `docker-compose.yml`, `Makefile` Docker targets, and `deploy/k8s/` manifests (`config.json`, `TOKENADE_VAULT_KEY`, `--sessions-dir /data/sessions`, `priorityClassName`, container `securityContext`, PDB selector, fail-closed dashboard password); wired `tokenade_home()` into config/pairing/plugins; modernized `pyproject.toml` and consolidated `CHANGELOG.md`.
+
+### Removed
+- Removed 5 dead CLI files (`batch.py`, `dashboard.py`, `mobile_import.py`, `sync.py`, `vault.py`) and unused/broken `ParallelBatch*` classes (#7).
+
+### Added
+- Added repo-scoped `.agents/environment.json` setup configuration (#1).
+
 ## [1.4.0] - 2026-10-06
 
 ### Added
