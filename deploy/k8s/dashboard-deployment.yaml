@@ -18,6 +18,7 @@ spec:
         app.kubernetes.io/name: tokenade
         app.kubernetes.io/component: dashboard
     spec:
+      priorityClassName: tokenade-priority
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -32,6 +33,9 @@ spec:
             - |
               from tokenade.core.dashboard.server_enhanced import DashboardServer, DashboardConfig
               import os
+              password = os.environ.get("DASHBOARD_PASSWORD", "")
+              if not password:
+                  raise RuntimeError("DASHBOARD_PASSWORD must be set")
               config = DashboardConfig(
                   host="0.0.0.0",
                   port=8080,
@@ -39,10 +43,16 @@ spec:
                   refresh_interval=10,
                   require_auth=True,
                   username=os.environ.get("DASHBOARD_USERNAME", "admin"),
-                  password=os.environ.get("DASHBOARD_PASSWORD", "changeme"),
+                  password=password,
               )
               server = DashboardServer(config)
               server.start(block=True)
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           ports:
             - containerPort: 8080
               name: dashboard
@@ -53,8 +63,6 @@ spec:
                 secretKeyRef:
                   name: tokenade-secrets
                   key: DASHBOARD_PASSWORD
-            - name: TOKENADE_SESSIONS_DIR
-              value: /data/sessions
           volumeMounts:
             - name: data
               mountPath: /data

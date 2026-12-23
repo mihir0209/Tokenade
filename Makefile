@@ -37,8 +37,8 @@ test-mut-ci:  ## Mutation tests fail if survivors (strict gate for CI later)
 	 if [ "$$survived" -gt 0 ]; then exit 1; fi
 
 lint:  ## Run flake8 linting (matches CI ignore lists; flake8 ignores [tool.flake8] without flake8-pyproject)
-	flake8 tokenade --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F821,F401,F811,E401
-	flake8 tests --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F821,F401,F811,E401,E704
+	flake8 tokenade --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F401,E401
+	flake8 tests --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F401,E401,E704
 
 format:  ## Format code with black
 	black tokenade
@@ -59,22 +59,22 @@ docker-build:  ## Build Docker image
 
 docker-run:  ## Run tokenade in Docker
 	docker run --rm -it \
-		-v $(PWD)/sessions:/app/sessions \
-		tokenade:latest
+		-v "$(CURDIR)/sessions:/home/tokenade/.tokenade/sessions" \
+		tokenade:latest $(ARGS)
 
 docker-proxy:  ## Run proxy in Docker (usage: make docker-proxy SESSION=foo.tokenade)
+	@test -n "$(SESSION)" || { echo "Usage: make docker-proxy SESSION=foo.tokenade" >&2; exit 2; }
 	docker run --rm -d \
 		--name tokenade-proxy \
-		-p 9222:9222 \
-		-v $(PWD)/sessions:/app/sessions:ro \
-		--cap-add=SYS_ADMIN \
-		tokenade:latest proxy --host 0.0.0.0 --port 9222 -s /app/sessions/$(SESSION)
+		-p 127.0.0.1:9222:9222 \
+		-v "$(CURDIR)/sessions:/home/tokenade/.tokenade/sessions:ro" \
+		tokenade:latest proxy --host 0.0.0.0 --port 9222 --no-open-browser -s "/home/tokenade/.tokenade/sessions/$(SESSION)"
 
 docker-stop:  ## Stop Docker proxy container
 	docker stop tokenade-proxy 2>/dev/null || true
 
 docker-cleanup:  ## Remove all tokenade containers
-	docker ps -a --filter "name=tokenade" -q | xargs -r docker rm -f
+	docker ps -a --filter "name=^/?tokenade" -q | xargs -r docker rm -f
 
 version:  ## Show current version
 	@python -c "import tokenade; print(tokenade.__version__)"

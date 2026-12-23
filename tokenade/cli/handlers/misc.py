@@ -203,8 +203,6 @@ def cmd_daemon(args):
         daemon.stop()
         print("[OK] Daemon stopped")
     elif args.daemon_action == "status":
-        import json
-
         status = daemon.status()
         if hasattr(args, "json") and args.json:
             print(json.dumps(status, indent=2))

@@ -9,9 +9,13 @@
     ? browser.runtime
     : chrome.runtime;
 
+  const targetOrigin = (window.location && window.location.origin && window.location.origin !== 'null')
+    ? window.location.origin
+    : '*';
+
   // Listen for messages from the extension
   window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
+    if (event.source !== window || !event.data || typeof event.data !== 'object') return;
 
     if (event.data.type === 'TOKENADE_GET_COOKIES') {
       runtime.sendMessage({
@@ -21,12 +25,12 @@
         window.postMessage({
           type: 'TOKENADE_COOKIES_RESULT',
           cookies: response ? response.cookies : [],
-        }, '*');
+        }, targetOrigin);
       }).catch(() => {
         window.postMessage({
           type: 'TOKENADE_COOKIES_RESULT',
           cookies: [],
-        }, '*');
+        }, targetOrigin);
       });
     }
 
@@ -41,7 +45,7 @@
       window.postMessage({
         type: 'TOKENADE_LOCALSTORAGE_RESULT',
         localStorage: out,
-      }, '*');
+      }, targetOrigin);
     }
 
     if (event.data.type === 'TOKENADE_GET_SESSIONSTORAGE') {
@@ -55,7 +59,7 @@
       window.postMessage({
         type: 'TOKENADE_SESSIONSTORAGE_RESULT',
         sessionStorage: out,
-      }, '*');
+      }, targetOrigin);
     }
 
     if (event.data.type === 'TOKENADE_SEND_SESSION') {
@@ -68,13 +72,13 @@
           type: 'TOKENADE_SEND_RESULT',
           success: !!(response && response.success),
           error: response ? response.error : 'no response from extension',
-        }, '*');
+        }, targetOrigin);
       }).catch(err => {
         window.postMessage({
           type: 'TOKENADE_SEND_RESULT',
           success: false,
           error: String(err),
-        }, '*');
+        }, targetOrigin);
       });
     }
   });

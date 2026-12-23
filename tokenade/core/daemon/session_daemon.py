@@ -400,7 +400,6 @@ class SessionDaemon:
 
             # Launch browser and refresh
             from tokenade.core.browser.undetectable import SystemBrowserLauncher
-            from tokenade.core.browser.cdp_connection import cdp_cmd
 
             self.state = DaemonState.REFRESHING
             logger.info(f"Refreshing {entry.site_name}: {target_url}")

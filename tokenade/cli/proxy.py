@@ -341,7 +341,7 @@ def cmd_proxy_legacy(args):
     except KeyboardInterrupt:
         print("\n\n[WARN] Proxy stopped by user")
     except Exception as e:
-        from tokenade.core.errors import DependencyError, ProxyError, TokenadeError
+        from tokenade.core.errors import DependencyError, ProxyError
         logger.error("Proxy failed: %s", e, exc_info=True)
         error_str = str(e).lower()
         if isinstance(e, DependencyError):

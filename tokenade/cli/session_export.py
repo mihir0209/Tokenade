@@ -1220,12 +1220,9 @@ def cmd_export(args):
 
     encrypt_password = getattr(args, "encrypt_password", None)
     if encrypt_password:
-        saved_path = packager.save(package, output, encrypt=True)
-        from tokenade.core.crypto.encryptor import SessionEncryptor
+        from tokenade.core.crypto.at_rest import save_encrypted
 
-        encryptor = SessionEncryptor()
-        encryptor.encrypt_file(saved_path, saved_path + ".enc", encrypt_password)
-        os.rename(saved_path + ".enc", saved_path)
+        saved_path = save_encrypted(package, output, password=encrypt_password)
         print(f"\n[LOCK] Encrypted and exported: {saved_path}")
     else:
         saved_path = packager.save(package, output)

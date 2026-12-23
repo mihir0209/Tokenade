@@ -333,7 +333,6 @@ class SessionSharer:
         if self.config.encryption_key:
             return self.config.encryption_key.encode()
 
-        import os
         key_file = Path("~/.tokenade/share_key").expanduser()
         if key_file.exists():
             return key_file.read_bytes()

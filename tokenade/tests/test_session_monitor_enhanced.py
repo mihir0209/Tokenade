@@ -443,7 +443,8 @@ class TestSessionMonitorStartStop:
         callback = MagicMock()
         monitor = SessionMonitor(MonitorConfig(check_interval=0.05))
         # Use a session file so re-read happens each check
-        import tempfile, json, os
+        import json
+        import os
         fd, path = tempfile.mkstemp(suffix=".tokenade")
         session = {"cookies": [{"name": "c1", "domain": ".x.com", "secure": True,
                                 "httpOnly": True, "sameSite": "Lax", "value": "v"}],

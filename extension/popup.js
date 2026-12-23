@@ -526,22 +526,36 @@ document.addEventListener("DOMContentLoaded", async () => {
       let blob;
       let filename;
 
+      if (password && format !== "tokenade") {
+        showStatus(exportStatusEl, "Encryption is only supported for Tokenade format. Clear the password or switch format.", "error");
+        return;
+      }
+
       if (password && format === "tokenade") {
         showStatus(exportStatusEl, "Encrypting session with AES-256-GCM...", "loading");
         const encryptedBytes = await TokenadeWebCrypto.encrypt(rawText, password);
         blob = new Blob([encryptedBytes], { type: "application/octet-stream" });
         filename = `${currentDomain}.tokenade.enc`;
       } else {
-        blob = new Blob([rawText], { type: "application/json" });
-        filename = format === "netscape" ? `${currentDomain}_cookies.txt` : `${currentDomain}.tokenade`;
+        const mime = format === "netscape" ? "text/plain" : "application/json";
+        blob = new Blob([rawText], { type: mime });
+        if (format === "netscape") {
+          filename = `${currentDomain}_cookies.txt`;
+        } else if (format === "cookie-editor") {
+          filename = `${currentDomain}_cookies.json`;
+        } else {
+          filename = `${currentDomain}.tokenade`;
+        }
       }
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
 
       showStatus(exportStatusEl, `Saved ${filename} successfully!`, "success");
     } catch (e) {
@@ -551,6 +565,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   btnExportCopy.addEventListener("click", async () => {
     if (!extractedSession) return;
+    if (exportPasswordInput.value) {
+      showStatus(exportStatusEl, "Clipboard copy only supports plaintext. Clear the password or use Download.", "error");
+      return;
+    }
     try {
       const rawText = formatOutput(exportFormatSelect.value, extractedSession);
       await navigator.clipboard.writeText(rawText);
@@ -634,6 +652,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   async function handleImportFile(file) {
+    importedParsedSession = null;
     try {
       const buffer = await file.arrayBuffer();
       importedRawBytes = new Uint8Array(buffer);
@@ -664,6 +683,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       let cookies = [];
       let siteName = "Imported Session";
 
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("Expected a JSON object or cookie array");
+      }
+
       if (Array.isArray(parsed)) {
         // Cookie-Editor array
         cookies = parsed;
@@ -673,6 +696,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         siteName = parsed.site_name || filename;
       }
 
+      importedRawBytes = null;
+      importPassGroup.style.display = "none";
+      importTypeBadge.textContent = "PLAINTEXT";
+      importTypeBadge.className = "site-badge";
       importedParsedSession = parsed;
       importSiteName.textContent = siteName;
       importDetails.textContent = `${cookies.length} cookies · ready to inject`;
@@ -770,16 +797,24 @@ document.addEventListener("DOMContentLoaded", async () => {
             target: { tabId: currentTab.id },
             func: (stor) => {
               try {
+                const currentOrigin = window.location.origin;
+                const sameOrigin = (orig) => {
+                  try {
+                    return new URL(orig).origin === currentOrigin;
+                  } catch (_) {
+                    return false;
+                  }
+                };
                 if (stor.local) {
-                  for (const [, map] of Object.entries(stor.local)) {
-                    if (map && typeof map === "object") {
+                  for (const [orig, map] of Object.entries(stor.local)) {
+                    if (sameOrigin(orig) && map && typeof map === "object") {
                       for (const [k, v] of Object.entries(map)) localStorage.setItem(k, v);
                     }
                   }
                 }
                 if (stor.session) {
-                  for (const [, map] of Object.entries(stor.session)) {
-                    if (map && typeof map === "object") {
+                  for (const [orig, map] of Object.entries(stor.session)) {
+                    if (sameOrigin(orig) && map && typeof map === "object") {
                       for (const [k, v] of Object.entries(map)) sessionStorage.setItem(k, v);
                     }
                   }
@@ -841,9 +876,24 @@ document.addEventListener("DOMContentLoaded", async () => {
       });
 
       const tdFlags = document.createElement("td");
-      if (c.secure) tdFlags.innerHTML += '<span class="tag sec">SEC</span>';
-      if (c.httpOnly) tdFlags.innerHTML += '<span class="tag http">HTTP</span>';
-      if (c.sameSite) tdFlags.innerHTML += `<span class="tag">${c.sameSite}</span>`;
+      if (c.secure) {
+        const tag = document.createElement("span");
+        tag.className = "tag sec";
+        tag.textContent = "SEC";
+        tdFlags.appendChild(tag);
+      }
+      if (c.httpOnly) {
+        const tag = document.createElement("span");
+        tag.className = "tag http";
+        tag.textContent = "HTTP";
+        tdFlags.appendChild(tag);
+      }
+      if (c.sameSite) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = String(c.sameSite);
+        tdFlags.appendChild(tag);
+      }
 
       tr.appendChild(tdName);
       tr.appendChild(tdValue);
@@ -870,7 +920,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function fetchVaultSessions() {
     const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
-    vaultSessionsList.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding:16px; font-size:11px;">Loading stored sessions from ${proxyUrl}...</div>`;
+    const setVaultMessage = (msg, colorVar) => {
+      vaultSessionsList.textContent = "";
+      const box = document.createElement("div");
+      box.style.cssText = `text-align:center; color:var(${colorVar}); padding:16px; font-size:11px;`;
+      box.textContent = msg;
+      vaultSessionsList.appendChild(box);
+    };
+    setVaultMessage(`Loading stored sessions from ${proxyUrl}...`, "--text-muted");
     try {
       const resp = await fetch(`${proxyUrl}/api/sessions`, { method: "GET", signal: AbortSignal.timeout(2000) });
       if (resp.ok) {
@@ -878,10 +935,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         vaultStoredSessions = data.stored_sessions || [];
         renderVaultList();
       } else {
-        vaultSessionsList.innerHTML = `<div style="text-align:center; color:var(--error-text); padding:16px; font-size:11px;">Proxy returned HTTP ${resp.status}</div>`;
+        setVaultMessage(`Proxy returned HTTP ${resp.status}`, "--error-text");
       }
     } catch (e) {
-      vaultSessionsList.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding:16px; font-size:11px;">Proxy offline (${e.message}). Start \`tokenade proxy\` or \`tokenade gateway\` to view Vault.</div>`;
+      setVaultMessage(`Proxy offline (${e.message}). Start \`tokenade proxy\` or \`tokenade gateway\` to view Vault.`, "--text-muted");
     }
   }
 
@@ -1035,7 +1092,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       for (const orig of storageOrigins) {
         const div = document.createElement("div");
         div.style.marginBottom = "4px";
-        div.innerHTML = `<span class="tag sec">ORIGIN</span> <strong>${orig}</strong>`;
+        const badge = document.createElement("span");
+        badge.className = "tag sec";
+        badge.textContent = "ORIGIN";
+        const strong = document.createElement("strong");
+        strong.textContent = String(orig);
+        div.appendChild(badge);
+        div.appendChild(document.createTextNode(" "));
+        div.appendChild(strong);
         healthOriginsList.appendChild(div);
       }
     } else {
@@ -1062,14 +1126,22 @@ document.addEventListener("DOMContentLoaded", async () => {
     const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
     showStatus(settingsStatusEl, `Sending session to ${proxyUrl}...`, "loading");
     try {
-      const resp = await fetch(`${proxyUrl}/api/sessions`, {
+      const resp = await fetch(`${proxyUrl}/api/session/store`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(extractedSession),
         signal: AbortSignal.timeout(3000),
       });
       if (resp.ok) {
-        showStatus(settingsStatusEl, "Active session sent to Tokenade proxy successfully!", "success");
+        let data = null;
+        try {
+          data = await resp.json();
+        } catch (_) {}
+        if (data && data.success === true) {
+          showStatus(settingsStatusEl, "Active session sent to Tokenade proxy successfully!", "success");
+        } else {
+          showStatus(settingsStatusEl, `Proxy did not confirm storing session: ${(data && data.error) || "unexpected response"}`, "error");
+        }
       } else {
         showStatus(settingsStatusEl, `Proxy returned error status: ${resp.status}`, "error");
       }
@@ -1084,6 +1156,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     handleImportFile,
     parseAndPreviewSession,
     loadEncryptedBytes: (bytes, filename = "encrypted.tokenade") => {
+      importedParsedSession = null;
       importedRawBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       importPassGroup.style.display = "block";
       importTypeBadge.textContent = "ENCRYPTED";

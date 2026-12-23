@@ -8,13 +8,14 @@ permissions:
   contents: write
 
 env:
-  PYTHON_DEFAULT: "3.11"
+  PYTHON_DEFAULT: "3.12"
 
 jobs:
   release:
     if: github.repository == 'mihir0209/Tokenade'
     name: Create Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout code
@@ -30,12 +31,27 @@ jobs:
       - name: Install build tools
         run: pip install build
 
+      - name: Extract and verify version from tag
+        id: version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          python -c "
+          import sys, tomllib
+          with open('pyproject.toml', 'rb') as f:
+              pkg_ver = tomllib.load(f)['project']['version']
+          if pkg_ver != sys.argv[1]:
+              raise SystemExit(f'Tag version {sys.argv[1]} does not match pyproject.toml {pkg_ver}')
+          " "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Build sdist and wheel
         run: python -m build
 
-      - name: Extract version from tag
-        id: version
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+      - name: Check wheel contents
+        run: python scripts/check_wheel_contents.py
+
+      - name: Smoke installed wheel
+        run: python scripts/smoke_installed_wheel.py
 
       - name: Create GitHub Release
         env:

@@ -6,6 +6,8 @@ metadata:
   labels:
     app.kubernetes.io/name: tokenade
 spec:
+  # ReadWriteOnce can only mount on a single node at a time. For multi-node clusters,
+  # switch to a ReadWriteMany StorageClass or split API and dashboard PVCs.
   accessModes:
     - ReadWriteOnce
   resources:

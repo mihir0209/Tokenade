@@ -1881,8 +1881,15 @@ def cmd_serve(args):
 
     server = TokenadeAPIServer(config)
 
+    async def _run_until_stopped():
+        await server.start()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await server.stop()
+
     try:
-        asyncio.run(server.start())
+        asyncio.run(_run_until_stopped())
     except KeyboardInterrupt:
         print("\n\n[STOP] Server stopped")
     except Exception as e:
