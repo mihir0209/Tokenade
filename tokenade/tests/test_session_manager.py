@@ -84,9 +84,10 @@ class TestSessionManager:
         sid_cookies = [c for c in merged["cookies"] if c["name"] == "SID"]
         assert len(sid_cookies) == 1
 
-    def test_rotate_session_round_robin(self, manager, session_files):
-        selected1 = manager.rotate_session(session_files, strategy="round-robin")
-        selected2 = manager.rotate_session(session_files, strategy="round-robin")
+    def test_rotate_session_round_robin(self, manager, session_files, tmp_path):
+        state_file = str(tmp_path / "rotation_state.json")
+        selected1 = manager.rotate_session(session_files, strategy="round-robin", state_file=state_file)
+        selected2 = manager.rotate_session(session_files, strategy="round-robin", state_file=state_file)
         assert selected1 != selected2
 
     def test_rotate_session_random(self, manager, session_files):

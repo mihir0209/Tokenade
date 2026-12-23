@@ -1810,6 +1810,9 @@ def cmd_stealth(args):
 
         print(f"\n{'=' * 60}\n")
 
+        if report.errors > 0 or report.detected > 0:
+            raise SystemExit(1)
+
     else:
         print("Usage: tokenade stealth {test|report|battle|deps|deps-install}")
 
@@ -1864,10 +1867,13 @@ def cmd_serve(args):
     import asyncio
     from tokenade.core.api.server import TokenadeAPIServer, APIServerConfig
 
+    import os
+
+    api_key = args.api_key or os.environ.get("TOKENADE_API_KEY") or None
     config = APIServerConfig(
         host=args.host,
         port=args.port,
-        api_key=args.api_key,
+        api_key=api_key,
         sessions_dir=args.sessions_dir or "~/.tokenade/sessions",
         cors_origins=args.cors.split(",") if args.cors else None,
     )
@@ -2312,7 +2318,7 @@ Commands:
 
     # Load
     load_parser = subparsers.add_parser("load", help="Load session file into browser")
-    load_parser.add_argument("--file", "-", required=True, help="Path to session file")
+    load_parser.add_argument("--file", "-f", required=True, help="Path to session file")
     load_parser.add_argument(
         "--site-config", help="Path to JSON site config file for validation"
     )

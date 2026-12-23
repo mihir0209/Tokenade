@@ -66,6 +66,7 @@ async def live_circuit(
         snapshot_values=snapshot_values or {
             "navigator.platform": "Win32", "screen.width": 1920},
         oracle_allowlist=ALLOW,
+        allow_private_targets=True,
     )
     origin_task = asyncio.ensure_future(origin.start())
     await asyncio.sleep(0.2)

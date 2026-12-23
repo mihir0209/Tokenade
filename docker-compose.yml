@@ -27,7 +27,9 @@ services:
   api:
     build: .
     container_name: tokenade-api
-    command: ["serve", "--host", "0.0.0.0", "--port", "9224", "--api-key", "${TOKENADE_API_KEY:?Set TOKENADE_API_KEY before starting the API server}"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "9224"]
+    environment:
+      - TOKENADE_API_KEY=${TOKENADE_API_KEY:?Set TOKENADE_API_KEY before starting the API server}
     volumes:
       - tokenade-data:/home/tokenade/.tokenade
     ports:

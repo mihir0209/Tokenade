@@ -76,7 +76,8 @@ jobs:
         with open('battle-report.json') as f:
             data = json.load(f)
         print(f\"Grade: {data['grade']} ({data['overall_score']:.0f}/100)\")
-        print(f\"Passed: {data['passed']}/{data['passed']+data['detected']+data['partial']}\")
+        total = data['passed'] + data['detected'] + data['partial'] + data.get('errors', 0) + data.get('skipped', 0)
+        print(f\"Passed: {data['passed']}/{total} (detected={data['detected']}, partial={data['partial']}, errors={data.get('errors', 0)}, skipped={data.get('skipped', 0)})\")
         print(f\"Duration: {data['duration_ms']/1000:.1f}s\")
         for site in data['sites']:
             icon = '✅' if site['verdict'] == 'clean' else '❌' if site['verdict'] == 'detected' else '⚠️'

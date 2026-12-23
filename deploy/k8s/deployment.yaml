@@ -52,6 +52,11 @@ spec:
             - configMapRef:
                 name: tokenade-config
           env:
+            - name: TOKENADE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: tokenade-secrets
+                  key: TOKENADE_API_KEY
             - name: TOKENADE_VAULT_KEY
               valueFrom:
                 secretKeyRef:

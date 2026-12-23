@@ -79,9 +79,9 @@ class TokenadeAPIServer:
         response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
         return response
 
-    def _error_response(self, message: str, status: int = 400):
+    def _error_response(self, message: str, status: int = 400, request=None):
         """Create an error response."""
-        return self._json_response({"error": message}, status=status)
+        return self._json_response({"error": message}, status=status, request=request)
 
     async def _handle_sessions_list(self, request):
         """GET /api/sessions - List all sessions."""
@@ -105,7 +105,7 @@ class TokenadeAPIServer:
                 for s in sessions
             ],
             "total": len(sessions),
-        })
+        }, request=request)
 
     async def _handle_session_get(self, request):
         """GET /api/sessions/{id} - Get session details."""
@@ -124,7 +124,7 @@ class TokenadeAPIServer:
             "id": session_id,
             "file": str(session_file),
             "session": session,
-        })
+        }, request=request)
 
     async def _handle_session_delete(self, request):
         """DELETE /api/sessions/{id} - Delete a session."""
@@ -137,7 +137,7 @@ class TokenadeAPIServer:
             return self._error_response("Session not found", 404)
 
         session_file.unlink()
-        return self._json_response({"deleted": True})
+        return self._json_response({"deleted": True}, request=request)
 
     async def _handle_health_check(self, request):
         """GET /api/health - Health check endpoint."""
@@ -146,14 +146,14 @@ class TokenadeAPIServer:
             "status": "healthy",
             "version": __version__,
             "sessions_dir": str(self.sessions_dir),
-        })
+        }, request=request)
 
     async def _handle_proxy_status(self, request):
         """GET /api/proxy/status - Proxy status."""
         return self._json_response({
             "proxy_running": False,
             "message": "Use 'tokenade proxy' to start the proxy",
-        })
+        }, request=request)
 
     async def _handle_export(self, request):
         """POST /api/export - Export session."""
@@ -188,9 +188,9 @@ class TokenadeAPIServer:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
 
         if result.returncode == 0:
-            return self._json_response({"success": True, "output": result.stdout})
+            return self._json_response({"success": True, "output": result.stdout}, request=request)
         else:
-            return self._error_response(result.stderr, 500)
+            return self._error_response(result.stderr, 500, request=request)
 
     async def _handle_share_create(self, request):
         """POST /api/share - Create shareable link."""
@@ -231,9 +231,9 @@ class TokenadeAPIServer:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
 
         if result.returncode == 0:
-            return self._json_response({"success": True, "output": result.stdout})
+            return self._json_response({"success": True, "output": result.stdout}, request=request)
         else:
-            return self._error_response(result.stderr, 500)
+            return self._error_response(result.stderr, 500, request=request)
 
     async def _handle_monitor_status(self, request):
         """GET /api/monitor/status - Get monitoring status."""
@@ -244,13 +244,13 @@ class TokenadeAPIServer:
             return self._json_response({
                 "monitoring": False,
                 "message": "Monitor not started",
-            })
+            }, request=request)
 
         summary = self._monitor.get_summary()
         return self._json_response({
             "monitoring": True,
             **summary,
-        })
+        }, request=request)
 
     async def _handle_monitor_session(self, request):
         """GET /api/monitor/sessions/{id} - Get session monitoring details."""
@@ -291,7 +291,7 @@ class TokenadeAPIServer:
                 }
                 for c in status.cookies
             ],
-        })
+        }, request=request)
 
     async def _handle_monitor_cookies(self, request):
         """GET /api/monitor/sessions/{id}/cookies - Get cookie expiry timeline."""
@@ -325,23 +325,28 @@ class TokenadeAPIServer:
             "session_id": session_id,
             "now": now,
             "cookies": timeline,
-        })
+        }, request=request)
 
     async def _handle_monitor_events(self, request):
         """GET /api/monitor/events - Get monitor event history."""
         if not self._check_auth(request):
             return self._error_response("Unauthorized", 401)
 
-        limit = int(request.query.get("limit", "50"))
+        try:
+            limit = int(request.query.get("limit", "50"))
+        except (TypeError, ValueError):
+            return self._error_response("Invalid limit", 400, request=request)
+        if limit < 1 or limit > 1000:
+            return self._error_response("limit must be between 1 and 1000", 400, request=request)
 
         if not self._monitor:
-            return self._json_response({"events": [], "total": 0})
+            return self._json_response({"events": [], "total": 0}, request=request)
 
         events = self._monitor.get_event_history(limit=limit)
         return self._json_response({
             "events": events,
             "total": len(events),
-        })
+        }, request=request)
 
     async def _handle_monitor_start(self, request):
         """POST /api/monitor/start - Start monitoring sessions."""
@@ -363,7 +368,16 @@ class TokenadeAPIServer:
             sessions_dir = str(candidate)
         else:
             sessions_dir = str(self.sessions_dir)
-        interval = data.get("interval", 60)
+        raw_interval = data.get("interval", 60)
+        try:
+            interval = float(raw_interval)
+        except (TypeError, ValueError):
+            return self._error_response("Invalid interval", 400, request=request)
+        if interval < 1:
+            return self._error_response("interval must be >= 1", 400, request=request)
+
+        if self._monitor:
+            self._monitor.stop()
 
         config = MonitorConfig(
             check_interval=interval,
@@ -377,7 +391,7 @@ class TokenadeAPIServer:
             "success": True,
             "sessions_monitored": len(registered),
             "interval": interval,
-        })
+        }, request=request)
 
     async def _handle_monitor_stop(self, request):
         """POST /api/monitor/stop - Stop monitoring."""
@@ -388,7 +402,7 @@ class TokenadeAPIServer:
             self._monitor.stop()
             self._monitor = None
 
-        return self._json_response({"success": True})
+        return self._json_response({"success": True}, request=request)
 
     async def _handle_options(self, request):
         """Handle CORS preflight."""
@@ -482,6 +496,9 @@ class TokenadeAPIServer:
 
     async def stop(self):
         """Stop the API server."""
+        if self._monitor:
+            self._monitor.stop()
+            self._monitor = None
         if self._runner:
             await self._runner.cleanup()
 
@@ -501,4 +518,6 @@ class TokenadeAPIServer:
             {"method": "GET", "path": "/api/monitor/events", "description": "Monitor event history"},
             {"method": "POST", "path": "/api/monitor/start", "description": "Start monitoring"},
             {"method": "POST", "path": "/api/monitor/stop", "description": "Stop monitoring"},
+            {"method": "GET", "path": "/api/sync", "description": "List sync targets"},
+            {"method": "POST", "path": "/api/sync/run", "description": "Run one-time sync"},
         ]

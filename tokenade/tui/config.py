@@ -15,6 +15,8 @@ APP_SUBTITLE = "Session Portability Tool"
 MAX_SESSIONS_DISPLAY = 100
 MAX_PLUGINS_DISPLAY = 100
 
-# Ensure dirs exist
-for _d in (SESSIONS_DIR, REQUESTS_DIR, VAULT_DIR, PLUGINS_DIR):
-    _d.mkdir(parents=True, exist_ok=True)
+
+def ensure_dirs() -> None:
+    """Create TUI data directories on demand."""
+    for directory in (SESSIONS_DIR, REQUESTS_DIR, VAULT_DIR, PLUGINS_DIR):
+        directory.mkdir(parents=True, exist_ok=True)

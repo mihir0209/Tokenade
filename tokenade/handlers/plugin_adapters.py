@@ -98,8 +98,12 @@ class LegacyHandlerAdapter(SiteHandlerPlugin):
 
         cookies = session.get("cookies", [])
         try:
-            if hasattr(legacy, "_add_cookies"):
-                legacy._add_cookies(cookies)
+            if not hasattr(legacy, "_add_cookies"):
+                return PluginResult(
+                    success=False,
+                    error="Legacy handler does not support cookie injection",
+                )
+            legacy._add_cookies(cookies)
             return PluginResult(
                 success=True,
                 data={"injected_count": len(cookies)},
@@ -123,7 +127,7 @@ class LegacyHandlerAdapter(SiteHandlerPlugin):
             )
         except Exception as e:
             return PluginResult(
-                success=True,
+                success=False,
                 data={"valid": False, "score": 0.0},
                 error=str(e),
             )
@@ -139,12 +143,12 @@ class GoogleHandlerAdapter(LegacyHandlerAdapter):
     API_VERSION = "1.1.0"
 
     def __init__(self):
+        super().__init__()
         try:
             from tokenade.handlers.google import GoogleHandler
-            GoogleHandlerAdapter._legacy_cls = GoogleHandler
+            self._legacy_cls = GoogleHandler
         except ImportError:
-            GoogleHandlerAdapter._legacy_cls = None
-        super().__init__()
+            self._legacy_cls = None
 
 
 class GitHubHandlerAdapter(LegacyHandlerAdapter):
@@ -157,12 +161,12 @@ class GitHubHandlerAdapter(LegacyHandlerAdapter):
     API_VERSION = "1.1.0"
 
     def __init__(self):
+        super().__init__()
         try:
             from tokenade.handlers.github import GitHubHandler
-            GitHubHandlerAdapter._legacy_cls = GitHubHandler
+            self._legacy_cls = GitHubHandler
         except ImportError:
-            GitHubHandlerAdapter._legacy_cls = None
-        super().__init__()
+            self._legacy_cls = None
 
 
 class GenericOAuth2HandlerAdapter(LegacyHandlerAdapter):
@@ -175,9 +179,9 @@ class GenericOAuth2HandlerAdapter(LegacyHandlerAdapter):
     API_VERSION = "1.1.0"
 
     def __init__(self):
+        super().__init__()
         try:
             from tokenade.handlers.generic_oauth import GenericOAuth2Handler
-            GenericOAuth2HandlerAdapter._legacy_cls = GenericOAuth2Handler
+            self._legacy_cls = GenericOAuth2Handler
         except ImportError:
-            GenericOAuth2HandlerAdapter._legacy_cls = None
-        super().__init__()
+            self._legacy_cls = None

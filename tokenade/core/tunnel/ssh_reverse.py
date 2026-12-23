@@ -60,6 +60,7 @@ class TokenGatedEgressProxy:
         port: int = 0,
         live_oracle: bool = False,
         allow_private_echo: bool = False,
+        allow_private_targets: bool = False,
     ):
         self.consumer_tokens = set(consumer_tokens or [])
         self.snapshot_values = dict(snapshot_values or {})
@@ -68,13 +69,27 @@ class TokenGatedEgressProxy:
         self.host = host
         self.port = port
         self.allow_private_echo = allow_private_echo
+        self.allow_private_targets = allow_private_targets
         self._server = None
         self._client_tasks: Set[asyncio.Task] = set()
         self._live = None
+        self._live_executor = None
         if live_oracle:
+            from concurrent.futures import ThreadPoolExecutor
             from tokenade.core.tunnel.live_oracle import LiveBrowserOracle
 
             self._live = LiveBrowserOracle(oracle_allowlist)
+            self._live_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tokenade-ssh-oracle")
+
+    def _target_allowed(self, host: str, port: int) -> bool:
+        if self.allow_private_targets:
+            return bool(host) and 1 <= port <= 65535
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+
+        if not host or not (1 <= port <= 65535):
+            return False
+        formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        return is_safe_url(f"http://{formatted_host}:{port}/")
 
     @property
     def bound_port(self) -> Optional[int]:
@@ -110,6 +125,15 @@ class TokenGatedEgressProxy:
         if self._client_tasks:
             await asyncio.gather(*self._client_tasks, return_exceptions=True)
             self._client_tasks.clear()
+        if self._live is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(self._live_executor, self._live.stop)
+            except Exception:
+                pass
+        if self._live_executor is not None:
+            self._live_executor.shutdown(wait=False)
+            self._live_executor = None
         if self._server is not None:
             self._server.close()
             try:
@@ -183,6 +207,11 @@ class TokenGatedEgressProxy:
             await self._serve_oracle(writer, target)
             return
 
+        if not self._target_allowed(host, port):
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            return
+
         if method == "CONNECT":
             try:
                 reader2, writer2 = await asyncio.wait_for(
@@ -235,8 +264,11 @@ class TokenGatedEgressProxy:
             except Exception as exc:
                 return 502, str(exc).encode()
 
+        from http import HTTPStatus
+
         status, body = await loop.run_in_executor(None, _get)
-        writer.write(f"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n"
+        reason = HTTPStatus(status).phrase if status in HTTPStatus._value2member_map_ else "Error"
+        writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
                      f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
         await writer.drain()
 
@@ -250,9 +282,12 @@ class TokenGatedEgressProxy:
         method = (query.get("method") or [""])[0]
         value, error, source = await self._answer_oracle(method)
         status = 200 if error is None else (403 if (error or "").startswith("denied:") else 404)
+        from http import HTTPStatus
+
         body = json.dumps({"value": value, "error": error,
                            "source": source}).encode()
-        writer.write(f"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\n"
+        reason = HTTPStatus(status).phrase if status in HTTPStatus._value2member_map_ else "Error"
+        writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
                      f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
         await writer.drain()
 
@@ -270,7 +305,7 @@ class TokenGatedEgressProxy:
                     return None, f"oracle offline: {exc}"
                 return self._live.answer(method)
 
-            value, error = await loop.run_in_executor(None, _ask)
+            value, error = await loop.run_in_executor(self._live_executor, _ask)
             if error is None:
                 return value, None, "live"
             if error.startswith("denied:"):
@@ -386,6 +421,7 @@ class SshReverseOrigin:
         import paramiko
 
         client = paramiko.SSHClient()
+        client.load_system_host_keys()
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
         kwargs: Dict[str, Any] = {
             "hostname": self.ssh_host, "port": self.ssh_port,
@@ -410,10 +446,10 @@ class SshReverseOrigin:
             self.consumer_tokens, self.snapshot_values, self.oracle_allowlist,
             live_oracle=self.live_oracle,
         )
-        proxy_port = proxy.start()
-        logger.info("ssh origin: forwarding %s:%s → egress proxy :%s",
-                    self.ssh_host, self.remote_port, proxy_port)
         try:
+            proxy_port = proxy.start()
+            logger.info("ssh origin: forwarding %s:%s → egress proxy :%s",
+                        self.ssh_host, self.remote_port, proxy_port)
             transport.request_port_forward("", self.remote_port,
                                            handler=proxy.accepts_paramiko_channel)
             while not self._stop.is_set():
@@ -444,6 +480,8 @@ class AsyncProxyRunner:
         self._loop = None
         self._thread = None
         self._proxy = None
+        self._workers: Set[threading.Thread] = set()
+        self._workers_lock = threading.Lock()
 
     def start(self) -> int:
         """Start proxy thread; returns bound loopback port."""
@@ -465,38 +503,72 @@ class AsyncProxyRunner:
         return port
 
     def accepts_paramiko_channel(self, channel, origin, server):
-        """paramiko port-forward handler: pump channel ↔ local proxy."""
+        """paramiko port-forward handler: full-duplex pump channel ↔ local proxy."""
         import socket as _socket
 
-        def _pump():
-            sock = None
+        proxy = self._proxy
+        port = proxy.bound_port if proxy is not None else None
+        if port is None:
             try:
-                sock = _socket.create_connection(("127.0.0.1", self._proxy.bound_port),
-                                                 timeout=10)
-                channel.settimeout(60)
+                channel.close()
+            except Exception:
+                pass
+            return
+
+        def _copy(src, dst, shutdown_dst):
+            try:
                 while True:
-                    data = channel.recv(32768)
+                    data = src.recv(32768)
                     if not data:
                         break
-                    sock.sendall(data)
-                    chunk = sock.recv(32768)
-                    if not chunk:
-                        break
-                    channel.sendall(chunk)
+                    dst.sendall(data)
             except Exception:
                 pass
             finally:
                 try:
-                    if sock is not None:
-                        sock.close()
+                    shutdown_dst()
                 except Exception:
                     pass
+
+        def _pump():
+            sock = None
+            try:
+                sock = _socket.create_connection(("127.0.0.1", port), timeout=10)
+                sock.settimeout(60)
+                channel.settimeout(60)
+                t_up = threading.Thread(
+                    target=_copy,
+                    args=(channel, sock, lambda: sock.shutdown(_socket.SHUT_WR)),
+                    daemon=True,
+                )
+                t_down = threading.Thread(
+                    target=_copy,
+                    args=(sock, channel, channel.shutdown_write),
+                    daemon=True,
+                )
+                t_up.start()
+                t_down.start()
+                t_up.join()
+                t_down.join()
+            except Exception:
+                pass
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
                 try:
                     channel.close()
                 except Exception:
                     pass
+                cur = threading.current_thread()
+                with self._workers_lock:
+                    self._workers.discard(cur)
 
         worker = threading.Thread(target=_pump, daemon=True)
+        with self._workers_lock:
+            self._workers.add(worker)
         worker.start()
 
     def stop(self) -> None:
@@ -518,6 +590,10 @@ class AsyncProxyRunner:
             if self._thread is not None:
                 self._thread.join(timeout=10)
                 self._thread = None
+            with self._workers_lock:
+                workers = list(self._workers)
+            for w in workers:
+                w.join(timeout=2)
             if self._loop is not None:
                 try:
                     self._loop.close()
