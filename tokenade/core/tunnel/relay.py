@@ -39,14 +39,15 @@ class RelayServer:
         await ws.send(encode_frame(frame))
 
     async def _handle_origin(self, ws, circuit: dict, frame: dict) -> None:
-        from tokenade.core.tunnel.protocol import decode_frame  # noqa: F401
-
         ftype = frame.get("t")
         if ftype in ("paired", "reject", "opened", "refused", "data", "close",
                         "answer", "echo_rep"):
             target = frame.get("consumer")
+            if not target:
+                await self._send(ws, {"t": "reject", "reason": "missing consumer target"})
+                return
             for consumer_ws in list(circuit["consumers"]):
-                if target is None or getattr(consumer_ws, "_consumer_id", None) == target:
+                if getattr(consumer_ws, "_consumer_id", None) == target:
                     try:
                         await self._send(consumer_ws, frame)
                     except Exception:
@@ -71,6 +72,7 @@ class RelayServer:
         from tokenade.core.tunnel.protocol import decode_frame
 
         role: Optional[str] = None
+        remote_ref: str = ""
         circuit: Optional[dict] = None
         try:
             async for raw in ws:
@@ -111,6 +113,9 @@ class RelayServer:
                     circuit["origin"] = None
                 elif role == "consumer":
                     circuit["consumers"].discard(ws)
+                if circuit.get("origin") is None and not circuit.get("consumers") and remote_ref:
+                    if self._circuits.get(remote_ref) is circuit:
+                        self._circuits.pop(remote_ref, None)
 
     async def start(self) -> None:
         """Start serving (returns when serve_forever is cancelled)."""

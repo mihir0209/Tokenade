@@ -62,7 +62,9 @@ class _Origin:
 
 
 async def live_origin():
-    proxy = TokenGatedEgressProxy(TOKENS, SNAPSHOT, ALLOW, allow_private_echo=True)
+    proxy = TokenGatedEgressProxy(
+        TOKENS, SNAPSHOT, ALLOW, allow_private_echo=True, allow_private_targets=True
+    )
     await proxy.serve(0)
 
     async def _echo(reader, writer):

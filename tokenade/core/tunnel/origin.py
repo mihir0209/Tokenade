@@ -53,6 +53,7 @@ class OriginEndpoint:
         dial_timeout: float = 10.0,
         echo_timeout: float = 15.0,
         live_oracle: bool = False,
+        allow_private_targets: bool = False,
     ):
         self.relay_url = relay_url
         self.remote_ref = remote_ref
@@ -60,15 +61,40 @@ class OriginEndpoint:
         self.oracle = SnapshotOracle(snapshot_values or {}, oracle_allowlist or [])
         self.dial_timeout = dial_timeout
         self.echo_timeout = echo_timeout
+        self.allow_private_targets = allow_private_targets
         self._ws = None
         self._approved: Set[str] = set()
         self._streams: Dict[int, Dict[str, Any]] = {}
         self._tasks: Set[asyncio.Task] = set()
         self._live = None
+        self._live_executor = None
         if live_oracle:
+            from concurrent.futures import ThreadPoolExecutor
             from tokenade.core.tunnel.live_oracle import LiveBrowserOracle
 
             self._live = LiveBrowserOracle(oracle_allowlist)
+            self._live_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tokenade-oracle")
+
+    def _target_allowed(self, host: str, port: int) -> bool:
+        if self.allow_private_targets:
+            return bool(host) and 1 <= port <= 65535
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+
+        if not host or not (1 <= port <= 65535):
+            return False
+        formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        return is_safe_url(f"http://{formatted_host}:{port}/")
+
+    async def _stop_live(self) -> None:
+        if self._live is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(self._live_executor, self._live.stop)
+            except Exception:
+                pass
+        if self._live_executor is not None:
+            self._live_executor.shutdown(wait=False)
+            self._live_executor = None
 
     # -- lifecycle --
 
@@ -92,14 +118,13 @@ class OriginEndpoint:
                     await self._dispatch(decode_frame(raw))
         finally:
             await self._close_all_streams()
+            await self._stop_live()
             self._ws = None
 
     async def stop(self) -> None:
         """Close the relay socket, streams, and live oracle browser."""
         await self._close_all_streams()
-        if self._live is not None:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, self._live.stop)
+        await self._stop_live()
         if self._ws is not None:
             try:
                 await self._ws.close()
@@ -155,6 +180,12 @@ class OriginEndpoint:
             )
             return
         host, port = str(frame.get("host", "")), int(frame.get("port", 0))
+        if not self._target_allowed(host, port):
+            await self._send(
+                {"t": "refused", "consumer": consumer, "stream": stream,
+                 "reason": "blocked target"}
+            )
+            return
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port), timeout=self.dial_timeout
@@ -213,7 +244,8 @@ class OriginEndpoint:
                     return None, f"oracle offline: {exc}"
                 return self._live.answer(method)
 
-            value, error = await loop.run_in_executor(None, _ask)
+            # Playwright sync_api objects are bound to their creator thread.
+            value, error = await loop.run_in_executor(self._live_executor, _ask)
             if error is None:
                 return value, None, "live"
             if error.startswith("denied:"):
@@ -247,14 +279,22 @@ class OriginEndpoint:
 
     def _fetch_echo(self, url: str):
         import urllib.request
+        from urllib.parse import urlparse
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
 
         async def _run():
+            parsed = urlparse(url)
+            if parsed.scheme.lower() not in ("http", "https") or (
+                not self.allow_private_targets and not is_safe_url(url)
+            ):
+                return None, "blocked URL"
+
             loop = asyncio.get_running_loop()
 
             def _get():
                 try:
                     with urllib.request.urlopen(url, timeout=self.echo_timeout) as resp:
-                        return resp.read().decode("utf-8", "replace"), None
+                        return resp.read(4096).decode("utf-8", "replace"), None
                 except Exception as exc:
                     return None, str(exc)
 

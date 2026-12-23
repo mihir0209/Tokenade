@@ -157,6 +157,12 @@ class GatewayControlPlane:
         if not self.webhooks.get(f"on_{event}"):
             return
         url = self.webhooks[f"on_{event}"]
+        from urllib.parse import urlparse
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+        parsed = urlparse(url)
+        if parsed.scheme.lower() not in ("http", "https") or not is_safe_url(url):
+            logger.warning("Blocked unsafe webhook URL for %s", event)
+            return
         payload = {
             "event": event,
             "timestamp": time.time(),
@@ -503,6 +509,12 @@ class GatewayControlPlane:
             return self.runtime.activate(session)
         if scope == "open-target":
             url = payload.get("url") if isinstance(payload.get("url"), str) else None
+            if url:
+                from urllib.parse import urlparse
+                from tokenade.core.proxy.cdp_stealth import is_safe_url
+                parsed = urlparse(url)
+                if parsed.scheme.lower() not in ("http", "https") or not is_safe_url(url):
+                    raise GatewayConfigError("Blocked unsafe target URL")
             window_policy = payload.get("window_policy") if isinstance(payload.get("window_policy"), str) else None
             return self.runtime.new_page(session, url=url, window_policy=window_policy)
         raise GatewayConfigError("scope must be future-only, activate-context, or open-target")
@@ -562,6 +574,12 @@ class GatewayControlPlane:
         if session is None:
             raise GatewayConfigError("no active session selected")
         url = selector.get("url") if isinstance(selector.get("url"), str) else None
+        if url:
+            from urllib.parse import urlparse
+            from tokenade.core.proxy.cdp_stealth import is_safe_url
+            parsed = urlparse(url)
+            if parsed.scheme.lower() not in ("http", "https") or not is_safe_url(url):
+                raise GatewayConfigError("Blocked unsafe target URL")
         window_policy = selector.get("window_policy") if isinstance(selector.get("window_policy"), str) else None
         return {"success": True, "operation": "gateway", "runtime": self.runtime.new_page(session, url=url, window_policy=window_policy)}
 

@@ -116,7 +116,7 @@ class TestMainDispatch:
     @patch("tokenade.cli.cmd_load")
     def test_load_dispatch(self, mock_cmd):
         from tokenade.cli import main
-        with patch("sys.argv", ["tokenade", "load", "-", "test.tokenade"]):
+        with patch("sys.argv", ["tokenade", "load", "-f", "test.tokenade"]):
             main()
         mock_cmd.assert_called_once()
 

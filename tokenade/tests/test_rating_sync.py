@@ -29,29 +29,22 @@ class TestRatingSync:
         # (may still have from config file)
         assert isinstance(sync.has_pat(), bool)
 
-    def test_set_pat(self, tmp_path):
+    def test_set_pat(self, tmp_path, monkeypatch):
+        from tokenade.core.integration import rating_sync as rs_mod
+
+        config_path = tmp_path / ".tokenade" / "config.json"
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(rs_mod, "CONFIG_PATH", config_path)
         sync = RatingSync()
-        # Save original config
-        original_config = {}
-        config_path = Path.home() / ".tokenade" / "config.json"
-        if config_path.exists():
-            with open(config_path) as f:
-                original_config = json.load(f)
 
-        try:
-            # Set PAT
-            result = sync.set_pat("ghp_test123")
-            assert result is True
-            assert sync.has_pat() is True
+        result = sync.set_pat("ghp_test123")
+        assert result is True
+        assert sync.has_pat() is True
 
-            # Verify saved to config
-            with open(config_path) as f:
-                config = json.load(f)
-            assert config["github_token"] == "ghp_test123"
-        finally:
-            # Restore original config
-            with open(config_path, "w") as f:
-                json.dump(original_config, f, indent=2)
+        with open(config_path) as f:
+            config = json.load(f)
+        assert config["github_token"] == "ghp_test123"
 
     def test_local_cache_save_load(self, tmp_path):
         sync = RatingSync()

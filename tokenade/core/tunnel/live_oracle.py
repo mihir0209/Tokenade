@@ -106,19 +106,27 @@ class LiveBrowserOracle:
             return
         from playwright.sync_api import sync_playwright
 
-        self._playwright = sync_playwright().start()
-        self._browser = self._playwright.chromium.launch(headless=self.headless)
-        self._page = self._browser.new_page()
+        try:
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(headless=self.headless)
+            self._page = self._browser.new_page()
+        except Exception:
+            self.stop()
+            raise
         logger.info("live oracle browser started")
 
     def stop(self) -> None:
         """Close browser (cache survives for degraded reads)."""
-        for handle in (self._browser, self._playwright):
-            if handle is not None:
-                try:
-                    handle.close() if hasattr(handle, "close") else handle.stop()
-                except Exception:
-                    pass
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+        if self._playwright is not None:
+            try:
+                self._playwright.stop()
+            except Exception:
+                pass
         self._browser = None
         self._page = None
         self._playwright = None

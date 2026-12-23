@@ -671,12 +671,17 @@ async def _run_battle_site(
     url = site_config["url"]
     start_time = time.time()
 
-    try:
-        from tokenade.core.browser.cloak import is_cloakbrowser_available
-        use_cloak = is_cloakbrowser_available()
-    except Exception:
-        use_cloak = False
+    # Only use CloakBrowser for Chromium/explicit cloak requests; never silently override firefox.
+    use_cloak = False
+    if browser_type in ("chromium", "cloak"):
+        try:
+            from tokenade.core.browser.stealth.cloak import is_cloakbrowser_available
+            use_cloak = is_cloakbrowser_available()
+        except Exception:
+            use_cloak = False
 
+    pw_ctx = None
+    browser = None
     try:
         if use_cloak:
             from cloakbrowser import launch_async
@@ -686,7 +691,8 @@ async def _run_battle_site(
             )
         else:
             from playwright.async_api import async_playwright
-            p = await async_playwright().__aenter__()
+            pw_ctx = async_playwright()
+            p = await pw_ctx.__aenter__()
             bt = getattr(p, browser_type)
             browser = await bt.launch(headless=headless)
             context = await browser.new_context(
@@ -762,8 +768,6 @@ async def _run_battle_site(
             summary = f"Page loaded: {title}" if title else "No title"
             verdict = BattleVerdict.CLEAN if score >= 75 else BattleVerdict.PARTIAL
 
-        await browser.close()
-
         duration = (time.time() - start_time) * 1000
         return SiteResult(
             site_name=site_name,
@@ -785,6 +789,17 @@ async def _run_battle_site(
             error=str(e)[:200],
             duration_ms=duration,
         )
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        if pw_ctx is not None:
+            try:
+                await pw_ctx.__aexit__(None, None, None)
+            except Exception:
+                pass
 
 
 class BattleTestSuite:
@@ -841,11 +856,11 @@ class BattleTestSuite:
 
         total_duration = (time.time() - start_time) * 1000
 
+        weights_by_name = {cfg["name"]: cfg.get("weight", 0.5) for cfg in DETECTION_SITES.values()}
         weighted_score = 0.0
         total_weight = 0.0
         for r in results:
-            site_config = DETECTION_SITES.get(r.site_name, {})
-            weight = site_config.get("weight", 0.5)
+            weight = DETECTION_SITES.get(r.site_name, {}).get("weight", weights_by_name.get(r.site_name, 0.5))
             if r.verdict not in (BattleVerdict.ERROR, BattleVerdict.SKIPPED):
                 weighted_score += r.score * weight
                 total_weight += weight * 100
