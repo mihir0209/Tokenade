@@ -6,9 +6,7 @@ metadata:
   labels:
     app.kubernetes.io/name: tokenade
 data:
-  TOKENADE_AUTOMATION_BROWSER: "cloak"
-  TOKENADE_DEFAULT_BROWSER: "firefox"
-  TOKENADE_LOG_LEVEL: "info"
+  # Used by TUI/integrations; API server reads --sessions-dir from deployment.yaml.
   TOKENADE_SESSIONS_DIR: "/data/sessions"
   TOKENADE_VAULT_DIR: "/data/vault"
 ---
@@ -20,5 +18,5 @@ metadata:
   labels:
     app.kubernetes.io/name: tokenade
 data:
-  config.yaml: |
-    # Optional Tokenade configuration mounted at /home/tokenade/.tokenade/config.yaml
+  config.json: |
+    {}

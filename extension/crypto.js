@@ -9,13 +9,44 @@ const MAGIC_BYTES = new Uint8Array([
   0x54, 0x4f, 0x4b, 0x45, 0x4e, 0x41, 0x44, 0x45, 0x5f, 0x45, 0x4e, 0x43,
   0x52, 0x59, 0x50, 0x54, 0x45, 0x44,
 ]); // "TOKENADE_ENCRYPTED"
+const VERSION_1 = 1;
 const VERSION_2 = 2;
 const SALT_SIZE = 16;
 const NONCE_SIZE = 12;
+const GCM_TAG_SIZE = 16;
+const HMAC_SIZE = 32;
 const KEY_SIZE = 32; // 256-bit
 const PBKDF2_ITERATIONS = 600000;
 
 class TokenadeWebCrypto {
+  /**
+   * Derive raw 256-bit PBKDF2-HMAC-SHA256 key bytes from a password and salt.
+   * @param {string} password
+   * @param {Uint8Array} salt
+   * @param {number} iterations
+   * @returns {Promise<ArrayBuffer>}
+   */
+  static async deriveKeyBits(password, salt, iterations = PBKDF2_ITERATIONS) {
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(password),
+      { name: "PBKDF2" },
+      false,
+      ["deriveBits"]
+    );
+    return crypto.subtle.deriveBits(
+      {
+        name: "PBKDF2",
+        salt: salt,
+        iterations: iterations,
+        hash: "SHA-256",
+      },
+      baseKey,
+      KEY_SIZE * 8
+    );
+  }
+
   /**
    * Derive an AES-256-GCM CryptoKey from a password and salt using PBKDF2-HMAC-SHA256.
    * @param {string} password
@@ -130,22 +161,55 @@ class TokenadeWebCrypto {
     const version = view.getUint32(offset, false);
     offset += 4;
 
+    if (version !== VERSION_1 && version !== VERSION_2) {
+      throw new Error(`Unsupported encrypted format version: ${version}`);
+    }
+
+    const minLength =
+      offset + SALT_SIZE + NONCE_SIZE + GCM_TAG_SIZE + (version === VERSION_1 ? HMAC_SIZE : 0);
+    if (encryptedBytes.length < minLength) {
+      throw new Error("Decryption failed: truncated encrypted data");
+    }
+
     const salt = encryptedBytes.slice(offset, offset + SALT_SIZE);
     offset += SALT_SIZE;
 
+    const payloadStart = offset;
     const nonce = encryptedBytes.slice(offset, offset + NONCE_SIZE);
     offset += NONCE_SIZE;
 
+    const keyBits = await this.deriveKeyBits(password, salt, PBKDF2_ITERATIONS);
+
     let ciphertext;
-    if (version === 1) {
-      // v1 format had 32-byte HMAC appended at the end
-      ciphertext = encryptedBytes.slice(offset, encryptedBytes.length - 32);
+    if (version === VERSION_1) {
+      // v1 format appends a 32-byte HMAC-SHA256 over (nonce || ciphertext+tag)
+      const hmacStart = encryptedBytes.length - HMAC_SIZE;
+      const payload = encryptedBytes.slice(payloadStart, hmacStart);
+      const storedHmac = encryptedBytes.slice(hmacStart);
+      const hmacKey = await crypto.subtle.importKey(
+        "raw",
+        keyBits,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["verify"]
+      );
+      const valid = await crypto.subtle.verify("HMAC", hmacKey, storedHmac, payload);
+      if (!valid) {
+        throw new Error("Decryption failed: HMAC verification failed");
+      }
+      ciphertext = encryptedBytes.slice(offset, hmacStart);
     } else {
       // v2 format: raw AES-GCM ciphertext + 16B tag
       ciphertext = encryptedBytes.slice(offset);
     }
 
-    const key = await this.deriveKey(password, salt, PBKDF2_ITERATIONS);
+    const key = await crypto.subtle.importKey(
+      "raw",
+      keyBits,
+      { name: "AES-GCM" },
+      false,
+      ["decrypt"]
+    );
 
     try {
       const decryptedBuffer = await crypto.subtle.decrypt(

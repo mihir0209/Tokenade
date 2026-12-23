@@ -396,6 +396,8 @@ async def handle_api(proxy: "CDPProxy", request: web.Request) -> web.Response:
         resp.headers.update(cors)
         return resp
     elif path in ("/api/sessions", "/api/sessions/list"):
+        if path == "/api/sessions" and getattr(request, "method", None) == "POST":
+            return await handle_api_store(proxy, request)
         return await handle_api_sessions_list(proxy, request)
     elif path == "/api/session/package":
         return await handle_api_package(proxy, request)

@@ -39,7 +39,11 @@ chrome.runtime.onInstalled.addListener((details) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'getCookies') {
     chrome.cookies.getAll(message.options || {}, (cookies) => {
-      sendResponse({ cookies });
+      if (chrome.runtime.lastError) {
+        sendResponse({ cookies: [], error: chrome.runtime.lastError.message });
+        return;
+      }
+      sendResponse({ cookies: cookies || [] });
     });
     return true; // Keep channel open for async response
   }
@@ -51,9 +55,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ success: false, error: 'missing proxyUrl' });
       return false;
     }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(message.proxyUrl);
+    } catch (_) {
+      sendResponse({ success: false, error: 'invalid proxyUrl' });
+      return false;
+    }
+    const allowedHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
+    if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || !allowedHosts.has(parsedUrl.hostname)) {
+      sendResponse({ success: false, error: 'proxyUrl must target loopback host' });
+      return false;
+    }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000);
-    fetch(message.proxyUrl, {
+    fetch(parsedUrl.toString(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(message.session || {}),

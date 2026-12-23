@@ -99,6 +99,13 @@ class ExtensionBundler:
             tmp_path = Path(tmp_dir)
             self._copy_clean_files(tmp_path)
 
+            # Strip Firefox-specific keys from the Chrome distribution manifest copy.
+            manifest_copy = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+            manifest_copy.pop("browser_specific_settings", None)
+            if isinstance(manifest_copy.get("background"), dict):
+                manifest_copy["background"].pop("scripts", None)
+            (tmp_path / "manifest.json").write_text(json.dumps(manifest_copy, indent=2), encoding="utf-8")
+
             # Package into zip
             with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 for file_path in sorted(tmp_path.rglob("*")):
@@ -133,9 +140,10 @@ class ExtensionBundler:
                         "data_collection_permissions": {"required": ["none"]}
                     }
                 }
-            if "background" in manifest_copy:
+            if isinstance(manifest_copy.get("background"), dict):
+                sw = manifest_copy["background"].pop("service_worker", None)
                 if "scripts" not in manifest_copy["background"]:
-                    manifest_copy["background"]["scripts"] = ["background.js"]
+                    manifest_copy["background"]["scripts"] = [sw] if sw else ["background.js"]
 
             (tmp_path / "manifest.json").write_text(json.dumps(manifest_copy, indent=2), encoding="utf-8")
 

@@ -1,61 +1,49 @@
-version: '3.8'
-
 services:
+  # One-shot CLI runner (usage: docker compose --profile cli run --rm tokenade --help)
   tokenade:
     build: .
-    container_name: tokenade
+    profiles: ["cli"]
     volumes:
-      - tokenade-sessions:/home/tokenade/.tokenade/sessions
-      - tokenade-plugins:/home/tokenade/.tokenade/plugins
-      - tokenade-config:/home/tokenade/.tokenade
-    environment:
-      - TOKENADE_HOME=/home/tokenade/.tokenade
+      - tokenade-data:/home/tokenade/.tokenade
     networks:
       - tokenade-net
-    restart: unless-stopped
+    restart: "no"
 
-  # Optional: Gateway service for session routing
+  # Optional: Gateway service (requires /home/tokenade/.tokenade/gateway.request.json)
   gateway:
     build: .
     container_name: tokenade-gateway
+    profiles: ["gateway"]
     command: ["gateway", "--request", "/home/tokenade/.tokenade/gateway.request.json"]
     volumes:
-      - tokenade-sessions:/home/tokenade/.tokenade/sessions
-      - tokenade-plugins:/home/tokenade/.tokenade/plugins
-      - tokenade-config:/home/tokenade/.tokenade
+      - tokenade-data:/home/tokenade/.tokenade
     ports:
-      - "9222:9222"
-    environment:
-      - TOKENADE_HOME=/home/tokenade/.tokenade
+      - "127.0.0.1:9222:9222"
     networks:
       - tokenade-net
-    depends_on:
-      - tokenade
     restart: unless-stopped
 
-  # Optional: API server for session management
+  # API server for session management (requires TOKENADE_API_KEY in env)
   api:
     build: .
     container_name: tokenade-api
-    command: ["serve", "--host", "0.0.0.0", "--port", "9224"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "9224", "--api-key", "${TOKENADE_API_KEY:?Set TOKENADE_API_KEY before starting the API server}"]
     volumes:
-      - tokenade-sessions:/home/tokenade/.tokenade/sessions
-      - tokenade-plugins:/home/tokenade/.tokenade/plugins
-      - tokenade-config:/home/tokenade/.tokenade
+      - tokenade-data:/home/tokenade/.tokenade
     ports:
-      - "9224:9224"
-    environment:
-      - TOKENADE_HOME=/home/tokenade/.tokenade
+      - "127.0.0.1:9224:9224"
     networks:
       - tokenade-net
-    depends_on:
-      - tokenade
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9224/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
 volumes:
-  tokenade-sessions:
-  tokenade-plugins:
-  tokenade-config:
+  tokenade-data:
 
 networks:
   tokenade-net:

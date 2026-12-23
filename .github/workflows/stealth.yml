@@ -2,13 +2,17 @@ name: Stealth Testing
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   stealth-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v5
@@ -30,13 +34,3 @@ jobs:
     - name: Run fingerprint consistency tests
       run: |
         python -m pytest tokenade/tests/test_fingerprint_consistency.py -v --tb=short
-
-    - name: Upload stealth reports
-      if: always()
-      uses: actions/upload-artifact@v5
-      with:
-        name: stealth-reports
-        path: |
-          ~/.tokenade/stealth_report.html
-          ~/.tokenade/stealth_report.json
-        retention-days: 30
