@@ -168,6 +168,9 @@ create or replace function public.tokenade_peek_share(p_short_id text)
 returns json language plpgsql security definer set search_path = public as $$
 declare r record;
 begin
+  if p_short_id is null or length(p_short_id) < 8 or length(p_short_id) > 64 then
+    return null;
+  end if;
   select short_id, expires_at, max_uses, current_uses, revoked, created_at
     into r from public.tokenade_shares where short_id = p_short_id;
   if not found then return null; end if;
@@ -179,9 +182,14 @@ begin
 end;
 $$;
 
+-- Note: For multi-tenant deployments requiring owner-authenticated revocation,
+-- require an HMAC/owner token column before granting revoke publicly.
 create or replace function public.tokenade_revoke_share(p_short_id text)
 returns json language plpgsql security definer set search_path = public as $$
 begin
+  if p_short_id is null or length(p_short_id) < 8 or length(p_short_id) > 64 then
+    return json_build_object('success', false, 'error', 'invalid_short_id');
+  end if;
   update public.tokenade_shares set revoked = true where short_id = p_short_id;
   if found then return json_build_object('success', true); end if;
   return json_build_object('success', false, 'error', 'not_found');
@@ -307,6 +315,15 @@ class SupabaseShareStore:
         }
 
     def _rpc(self, fn: str, body: dict, *, timeout: float = 20) -> Any:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.config.url)
+        host = (parsed.hostname or "").lower()
+        is_loopback = host in ("127.0.0.1", "localhost", "::1")
+        if parsed.scheme == "http" and not is_loopback:
+            raise ValueError(f"Refusing insecure http:// Supabase URL: {self.config.url}")
+        if parsed.scheme not in ("https", "http"):
+            raise ValueError(f"Unsupported Supabase URL scheme: {parsed.scheme!r}")
         url = f"{self.config.url}/rest/v1/rpc/{fn}"
         data = json.dumps(body).encode()
         # Scale timeout with body size (large near-limit uploads on slow links)

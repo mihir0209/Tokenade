@@ -10,6 +10,7 @@ Provides secure session sharing via URL shorteners with:
 
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -19,6 +20,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+_TVS2_MAGIC = b"TVS2"
+_PBKDF2_ITERATIONS = 600_000
+_LEGACY_PBKDF2_ITERATIONS = 480_000
+_MIN_FERNET_TOKEN_BYTES = 57
 
 
 @dataclass
@@ -33,6 +39,9 @@ class URLShortenerConfig:
     require_password: bool = True
     password_min_length: int = 8
     max_uses: int = 0  # 0 = unlimited
+
+    def __post_init__(self) -> None:
+        self.password_min_length = max(1, int(self.password_min_length))
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'URLShortenerConfig':
@@ -163,7 +172,7 @@ class BitlyURLShortener(URLShortenerBackend):
                 },
             )
 
-            with urllib.request.urlopen(req) as response:
+            with urllib.request.urlopen(req, timeout=10) as response:
                 result = json.loads(response.read())
                 return result.get("link")
 
@@ -173,16 +182,18 @@ class BitlyURLShortener(URLShortenerBackend):
 
     def expand(self, short_url: str) -> Optional[str]:
         """Expand Bitly URL."""
+        import urllib.parse
         import urllib.request
 
         try:
-            url = f"https://api-ssl.bitly.com/v4/expand?bitlink={short_url}"
+            quoted = urllib.parse.quote(short_url, safe="")
+            url = f"https://api-ssl.bitly.com/v4/expand?bitlink={quoted}"
             req = urllib.request.Request(
                 url,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             )
 
-            with urllib.request.urlopen(req) as response:
+            with urllib.request.urlopen(req, timeout=10) as response:
                 result = json.loads(response.read())
                 return result.get("long_url")
 
@@ -207,13 +218,14 @@ class TinyURLShortener(URLShortenerBackend):
         import urllib.parse
 
         try:
-            params = urllib.parse.urlencode({"url": url})
+            query: Dict[str, str] = {"url": url}
             if self.custom_domain:
-                params += f"&domain={self.custom_domain}"
+                query["domain"] = self.custom_domain
+            params = urllib.parse.urlencode(query)
 
             api_url = f"{self.api_url}?{params}"
 
-            with urllib.request.urlopen(api_url) as response:
+            with urllib.request.urlopen(api_url, timeout=10) as response:
                 return response.read().decode()
 
         except Exception as e:
@@ -221,8 +233,21 @@ class TinyURLShortener(URLShortenerBackend):
             return None
 
     def expand(self, short_url: str) -> Optional[str]:
-        """Expand TinyURL (follow redirects)."""
+        """Expand TinyURL (follow redirects with SSRF validation)."""
         import urllib.request
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+
+        if not is_safe_url(short_url):
+            logger.warning("Blocked unsafe TinyURL expand target: %s", short_url)
+            return None
+
+        class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+            max_redirections = 5
+
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if not is_safe_url(newurl):
+                    raise ValueError(f"Blocked unsafe redirect target: {newurl}")
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
 
         try:
             req = urllib.request.Request(
@@ -230,9 +255,14 @@ class TinyURLShortener(URLShortenerBackend):
                 method="HEAD",
             )
             req.add_header("User-Agent", "Tokenade/1.0")
+            opener = urllib.request.build_opener(_SafeRedirectHandler())
 
-            with urllib.request.urlopen(req) as response:
-                return response.url
+            with opener.open(req, timeout=10) as response:
+                final_url = response.url
+                if not is_safe_url(final_url):
+                    logger.warning("Blocked unsafe expanded TinyURL: %s", final_url)
+                    return None
+                return final_url
 
         except Exception as e:
             logger.error(f"TinyURL expand failed: {e}")
@@ -291,9 +321,10 @@ class SessionURLShortener:
         if not session_path.exists():
             raise FileNotFoundError(f"Session file not found: {session_file}")
 
-        if len(password) < self.config.password_min_length:
+        min_len = max(1, int(self.config.password_min_length or 0))
+        if len(password) < min_len:
             raise ValueError(
-                f"Password must be at least {self.config.password_min_length} characters"
+                f"Password must be at least {min_len} characters"
             )
 
         with open(session_path, "rb") as f:
@@ -511,10 +542,14 @@ class SessionURLShortener:
         *,
         default_dir: Optional[str] = None,
     ) -> str:
+        from tokenade.core.crypto.at_rest import atomic_write_private
+
         path = self.resolve_output_path(
             session_json, output_path, default_dir=default_dir
         )
-        Path(path).write_text(json.dumps(session_json, indent=2), encoding="utf-8")
+        atomic_write_private(
+            Path(path), json.dumps(session_json, indent=2).encode("utf-8")
+        )
         return path
 
     def retrieve_session(
@@ -568,14 +603,16 @@ class SessionURLShortener:
         # 1) Self-contained full URL — payload travels with the link
         embedded = self._extract_encrypted_data(raw)
         if embedded:
+            short_id = self._extract_short_id(raw)
+            url_entry = self._urls.get(short_id) if short_id else None
+            if url_entry is not None and not url_entry.is_valid:
+                return {"success": False, "error": "Share expired or revoked"}
             try:
                 decrypted = self._decrypt_with_password(embedded, password)
                 session_json = json.loads(decrypted)
-                # Best-effort use accounting if this id is in local store
-                short_id = self._extract_short_id(raw)
-                url_entry = self._urls.get(short_id) if short_id else None
+                # Enforce local use accounting if this id is in local store
                 remaining = None
-                if url_entry and url_entry.is_valid:
+                if url_entry is not None and url_entry.is_valid:
                     url_entry.current_uses += 1
                     self._save_urls()
                     if url_entry.max_uses > 0:
@@ -596,7 +633,7 @@ class SessionURLShortener:
             if not url_entry.password_hash:
                 return {"success": False, "error": "Share has no password protection"}
             password_hash = hashlib.sha256(password.encode()).hexdigest()
-            if password_hash != url_entry.password_hash:
+            if not hmac.compare_digest(password_hash, url_entry.password_hash):
                 return {"success": False, "error": "Invalid password"}
             try:
                 encrypted_data = self._extract_encrypted_data(url_entry.original_url)
@@ -959,7 +996,7 @@ class SessionURLShortener:
         return None
 
     def _encrypt_with_password(self, data: bytes, password: str) -> str:
-        """Encrypt data with password using PBKDF2 + Fernet."""
+        """Encrypt data with password using PBKDF2-SHA256 (600k) + Fernet."""
         try:
             from cryptography.fernet import Fernet
             from cryptography.hazmat.primitives import hashes
@@ -970,35 +1007,47 @@ class SessionURLShortener:
                 algorithm=hashes.SHA256(),
                 length=32,
                 salt=salt,
-                iterations=480000,
+                iterations=_PBKDF2_ITERATIONS,
             )
             key = base64.urlsafe_b64encode(kdf.derive(password.encode()))
 
             fernet = Fernet(key)
             encrypted = fernet.encrypt(data)
 
-            result = base64.urlsafe_b64encode(salt + encrypted).decode()
+            result = base64.urlsafe_b64encode(_TVS2_MAGIC + salt + encrypted).decode()
             return result
 
         except ImportError as e:
             raise RuntimeError("cryptography is required for password-protected shares") from e
 
     def _decrypt_with_password(self, encrypted: str, password: str) -> bytes:
-        """Decrypt data with password using PBKDF2 + Fernet."""
+        """Decrypt TVS2 (600k) or legacy (480k) password-protected share payloads."""
         try:
             from cryptography.fernet import Fernet
             from cryptography.hazmat.primitives import hashes
             from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
-            raw = base64.urlsafe_b64decode(encrypted)
-            salt = raw[:16]
-            encrypted_data = raw[16:]
+            padded = encrypted + "=" * (-len(encrypted) % 4)
+            raw = base64.urlsafe_b64decode(padded)
+            if raw.startswith(_TVS2_MAGIC):
+                offset = len(_TVS2_MAGIC)
+                if len(raw) < offset + 16 + _MIN_FERNET_TOKEN_BYTES:
+                    raise ValueError("Encrypted share payload is truncated")
+                salt = raw[offset:offset + 16]
+                encrypted_data = raw[offset + 16:]
+                iterations = _PBKDF2_ITERATIONS
+            else:
+                if len(raw) < 16 + _MIN_FERNET_TOKEN_BYTES:
+                    raise ValueError("Encrypted share payload is truncated")
+                salt = raw[:16]
+                encrypted_data = raw[16:]
+                iterations = _LEGACY_PBKDF2_ITERATIONS
 
             kdf = PBKDF2HMAC(
                 algorithm=hashes.SHA256(),
                 length=32,
                 salt=salt,
-                iterations=480000,
+                iterations=iterations,
             )
             key = base64.urlsafe_b64encode(kdf.derive(password.encode()))
 
@@ -1091,8 +1140,11 @@ class SessionURLShortener:
                     )
                 data.append(row)
 
-            with open(self._url_store, "w") as f:
-                json.dump(data, f, indent=2)
+            from tokenade.core.crypto.at_rest import atomic_write_private
+
+            atomic_write_private(
+                self._url_store, json.dumps(data, indent=2).encode("utf-8")
+            )
 
         except Exception as e:
             logger.warning(f"Failed to save shortened URLs: {e}")
