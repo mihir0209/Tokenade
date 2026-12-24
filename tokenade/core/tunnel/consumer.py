@@ -122,6 +122,20 @@ class ConsumerCircuit:
         """Open relay socket, hello, pair. Raises AuthError/TunnelError."""
         import websockets
 
+        if self._reader_task is not None:
+            self._reader_task.cancel()
+            try:
+                await self._reader_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._reader_task = None
+        if self._ws is not None:
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
+            self._ws = None
+
         self._paired.clear()
         self._pair_error = None
         self._ws = await asyncio.wait_for(
@@ -170,12 +184,14 @@ class ConsumerCircuit:
             except Exception:
                 pass
             self._listener = None
-        for stream in list(self._streams.values()):
-            stream.closed = True
-            stream.queue.put_nowait(None)
+        self._fail_all(TunnelError("circuit closed"))
         self._streams.clear()
         if self._reader_task is not None:
             self._reader_task.cancel()
+            try:
+                await self._reader_task
+            except (asyncio.CancelledError, Exception):
+                pass
             self._reader_task = None
         if self._ws is not None:
             try:
@@ -205,9 +221,15 @@ class ConsumerCircuit:
             self._fail_all(TunnelError("circuit down"))
 
     def _fail_all(self, exc: Exception) -> None:
-        for fut in list(self._pending_open.values()) + list(
-            self._pending_query.values()
-        ) + list(self._pending_echo.values()):
+        pending = (
+            list(self._pending_open.values())
+            + list(self._pending_query.values())
+            + list(self._pending_echo.values())
+        )
+        self._pending_open.clear()
+        self._pending_query.clear()
+        self._pending_echo.clear()
+        for fut in pending:
             if not fut.done():
                 fut.set_exception(exc)
         for stream in self._streams.values():
@@ -254,12 +276,17 @@ class ConsumerCircuit:
         self._streams[stream_id] = stream
         fut = asyncio.get_running_loop().create_future()
         self._pending_open[stream_id] = fut
-        await self._send({"t": "open", "stream": stream_id, "host": host, "port": port})
         try:
+            await self._send({"t": "open", "stream": stream_id, "host": host, "port": port})
             frame = await asyncio.wait_for(fut, timeout=self.open_timeout)
         except asyncio.TimeoutError as exc:
             self._streams.pop(stream_id, None)
             raise TunnelError(f"open {host}:{port} timed out") from exc
+        except BaseException:
+            self._streams.pop(stream_id, None)
+            raise
+        finally:
+            self._pending_open.pop(stream_id, None)
         if frame.get("t") != "opened":
             self._streams.pop(stream_id, None)
             raise TunnelError(f"origin refused {host}:{port}: {frame.get('reason')}")
@@ -271,11 +298,13 @@ class ConsumerCircuit:
         qid = self._query_ids
         fut = asyncio.get_running_loop().create_future()
         self._pending_query[qid] = fut
-        await self._send({"t": "query", "id": qid, "method": method, "args": args})
         try:
+            await self._send({"t": "query", "id": qid, "method": method, "args": args})
             frame = await asyncio.wait_for(fut, timeout=timeout)
         except asyncio.TimeoutError as exc:
             raise TunnelError(f"oracle query {method} timed out") from exc
+        finally:
+            self._pending_query.pop(qid, None)
         if frame.get("error"):
             raise TunnelError(f"oracle denied {method}: {frame['error']}")
         return frame.get("value")
@@ -290,11 +319,13 @@ class ConsumerCircuit:
         qid = self._query_ids
         fut = asyncio.get_running_loop().create_future()
         self._pending_echo[qid] = fut
-        await self._send({"t": "echo_req", "id": qid, "url": echo_url})
         try:
+            await self._send({"t": "echo_req", "id": qid, "url": echo_url})
             frame = await asyncio.wait_for(fut, timeout=timeout)
         except asyncio.TimeoutError as exc:
             raise TunnelError("egress echo timed out") from exc
+        finally:
+            self._pending_echo.pop(qid, None)
         if frame.get("error"):
             raise TunnelError(f"egress echo failed at origin: {frame['error']}")
         try:

@@ -996,10 +996,17 @@ class SessionVault:
     @staticmethod
     def _pid_lock_alive(lock: Path) -> bool:
         try:
-            os.kill(int(lock.read_text().split(":", 1)[0]), 0)
+            pid = int(lock.read_text().split(":", 1)[0])
+            if os.name == "nt":
+                from tokenade.core.utils.process import windows_pid_alive
+
+                return windows_pid_alive(pid)
+            os.kill(pid, 0)
             return True
         except ProcessLookupError:
             return False
+        except PermissionError:
+            return True
         except Exception:
             return True
 

@@ -209,6 +209,7 @@ class WindowsCookieCrypto(CookieCrypto):
             return []
 
         cookies = []
+        conn = None
         try:
             conn = sqlite3.connect(temp_db)
             cursor = conn.cursor()
@@ -252,11 +253,19 @@ class WindowsCookieCrypto(CookieCrypto):
                     source_scheme=source_scheme,
                 ))
 
-            conn.close()
-
         finally:
-            if os.path.exists(temp_db):
-                os.remove(temp_db)
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            for suffix in ("", "-wal", "-shm"):
+                candidate = temp_db + suffix
+                if os.path.exists(candidate):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
 
         logger.info(f"Extracted {len(cookies)} cookies from {cookies_db_path}")
         return cookies
@@ -305,6 +314,7 @@ class LinuxCookieCrypto(CookieCrypto):
         out: List[bytes] = []
         if not self._keyring_available:
             return out
+        bus = None
         try:
             import secretstorage
 
@@ -361,6 +371,12 @@ class LinuxCookieCrypto(CookieCrypto):
                     continue
         except Exception as e:
             logger.debug(f"secretstorage access failed: {e}")
+        finally:
+            if bus is not None and hasattr(bus, "close"):
+                try:
+                    bus.close()
+                except Exception:
+                    pass
         return out
 
     def _passwords_from_kwallet(self, crypt_name: str) -> List[bytes]:
@@ -657,6 +673,7 @@ class LinuxCookieCrypto(CookieCrypto):
 
         passwords = self.get_password_candidates(browser)
         cookies = []
+        conn = None
         try:
             conn = sqlite3.connect(cookies_db_path)
             cursor = conn.cursor()
@@ -700,10 +717,14 @@ class LinuxCookieCrypto(CookieCrypto):
                     source_scheme=source_scheme,
                 ))
 
-            conn.close()
-
         except Exception as e:
             logger.error(f"Failed to extract cookies: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
         return cookies
 

@@ -469,14 +469,18 @@ class PeerSync:
         }
 
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as db:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.executescript(
                 "CREATE TABLE IF NOT EXISTS object_state(peer TEXT,name TEXT,base_hash TEXT,PRIMARY KEY(peer,name)); CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,peer TEXT,direction TEXT,started REAL,summary TEXT);"
             )
         os.chmod(self.db_path, 0o600)
 
     def _base(self, peer):
-        with sqlite3.connect(self.db_path) as db:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             return {
                 n: h
                 for n, h in db.execute(
@@ -485,19 +489,25 @@ class PeerSync:
             }
 
     def _set_base(self, peer, name, value):
-        with sqlite3.connect(self.db_path) as db:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute(
                 "INSERT OR REPLACE INTO object_state VALUES(?,?,?)", (peer, name, value)
             )
 
     def _clear_base(self, peer, name):
-        with sqlite3.connect(self.db_path) as db:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute(
                 "DELETE FROM object_state WHERE peer=? AND name=?", (peer, name)
             )
 
     def _record_run(self, result):
-        with sqlite3.connect(self.db_path) as db:
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute(
                 "INSERT INTO runs VALUES(?,?,?,?,?)",
                 (
@@ -513,16 +523,20 @@ class PeerSync:
     def _lock(self):
         path = self.state_dir / "sync.lock"
         owner = f"{os.getpid()}:{uuid.uuid4().hex}"
+        fd = None
         for attempt in range(2):
             try:
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                os.write(fd, owner.encode())
+                try:
+                    os.write(fd, owner.encode())
+                finally:
+                    os.close(fd)
+                    fd = None
                 break
             except FileExistsError as exc:
                 if attempt or _pid_alive(path):
                     raise RuntimeError("sync already running") from exc
                 path.unlink(missing_ok=True)
-        os.close(fd)
         try:
             yield
         finally:
@@ -589,9 +603,16 @@ def _encrypted(path):
 
 def _pid_alive(path: Path) -> bool:
     try:
-        os.kill(int(path.read_text().split(":", 1)[0]), 0)
+        pid = int(path.read_text().split(":", 1)[0])
+        if os.name == "nt":
+            from tokenade.core.utils.process import windows_pid_alive
+
+            return windows_pid_alive(pid)
+        os.kill(pid, 0)
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
     except Exception:
         return True

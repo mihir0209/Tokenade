@@ -255,6 +255,7 @@ class ProfileCloner:
             result.errors.append("Cookies database not found in profile")
             return
 
+        conn = None
         try:
             import sqlite3
             conn = sqlite3.connect(str(default_db))
@@ -288,11 +289,16 @@ class ProfileCloner:
                         logger.warning(f"Failed to inject cookie {cookie.get('name')}: {e}")
 
             conn.commit()
-            conn.close()
         except ImportError:
             result.errors.append("sqlite3 not available")
         except Exception as e:
             result.errors.append(f"Cookie injection error: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _inject_firefox_cookies(
         self,
@@ -306,6 +312,7 @@ class ProfileCloner:
             result.errors.append("cookies.sqlite not found in profile")
             return
 
+        conn = None
         try:
             import sqlite3
             conn = sqlite3.connect(str(cookies_db))
@@ -333,9 +340,14 @@ class ProfileCloner:
                     logger.warning(f"Failed to inject cookie {cookie.get('name')}: {e}")
 
             conn.commit()
-            conn.close()
         except Exception as e:
             result.errors.append(f"Firefox cookie injection error: {e}")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     @staticmethod
     def _same_site_value(same_site: str) -> int:

@@ -501,8 +501,13 @@ class CookieExtractor:
                     conn.close()
                 except Exception:
                     pass
-            if os.path.exists(temp_db):
-                os.remove(temp_db)
+            for suffix in ("", "-wal", "-shm"):
+                candidate = temp_db + suffix
+                if os.path.exists(candidate):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
 
         # Apply site filter
         if site_filter:
@@ -563,8 +568,13 @@ class CookieExtractor:
                     conn.close()
                 except Exception:
                     pass
-            if os.path.exists(temp_db):
-                os.remove(temp_db)
+            for suffix in ("", "-wal", "-shm"):
+                candidate = temp_db + suffix
+                if os.path.exists(candidate):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
 
         # Apply site filter
         if site_filter:
@@ -615,8 +625,13 @@ class CookieExtractor:
                         conn.close()
                     except Exception:
                         pass
-                if os.path.exists(temp_db):
-                    os.remove(temp_db)
+                for suffix in ("", "-wal", "-shm"):
+                    candidate = temp_db + suffix
+                    if os.path.exists(candidate):
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
 
         logger.info(f"Extracted {len(all_storage)} localStorage entries from Firefox")
         return all_storage

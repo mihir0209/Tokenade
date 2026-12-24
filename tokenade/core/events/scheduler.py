@@ -121,6 +121,7 @@ class Scheduler:
         self._check_interval = check_interval
         self._tasks: Dict[str, ScheduledTask] = {}
         self._running = False
+        self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
@@ -278,7 +279,8 @@ class Scheduler:
         Returns:
             ScheduledTask or None
         """
-        return self._tasks.get(name)
+        with self._lock:
+            return self._tasks.get(name)
 
     def get_tasks(self) -> List[ScheduledTask]:
         """Get all scheduled tasks.
@@ -286,7 +288,8 @@ class Scheduler:
         Returns:
             List of all tasks
         """
-        return list(self._tasks.values())
+        with self._lock:
+            return list(self._tasks.values())
 
     def start(self) -> None:
         """Start the scheduler in a background thread."""
@@ -295,6 +298,7 @@ class Scheduler:
             return
 
         self._running = True
+        self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._run,
             name="tokenade-scheduler",
@@ -306,6 +310,7 @@ class Scheduler:
     def stop(self) -> None:
         """Stop the scheduler."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5)
             self._thread = None
@@ -324,4 +329,4 @@ class Scheduler:
             except Exception as e:
                 logger.error(f"Scheduler error: {e}")
 
-            time.sleep(self._check_interval)
+            self._stop_event.wait(self._check_interval)

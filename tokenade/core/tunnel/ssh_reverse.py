@@ -745,6 +745,9 @@ class SshTunnelSession:
 
     def close(self) -> None:
         """Tear down listener and thread (idempotent)."""
+        import atexit
+
+        atexit.unregister(self.close)
         try:
             if self._loop is not None:
                 fut = asyncio.run_coroutine_threadsafe(self.aclose(), self._loop)

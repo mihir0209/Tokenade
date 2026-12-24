@@ -225,10 +225,9 @@ def cmd_proxy_legacy(args):
     if args.host == "0.0.0.0":
         import socket
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            external_ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                external_ip = s.getsockname()[0]
         except Exception:
             external_ip = "<your-ip>"
         print("\n    MULTI-DEVICE ACCESS:")

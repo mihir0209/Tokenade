@@ -141,6 +141,7 @@ class CDPConnection:
 
     async def _read_loop(self):
         """Read messages from WebSocket and dispatch to callbacks."""
+        disconnect_err: Optional[Exception] = None
         try:
             async for message in self._ws:
                 data = json.loads(message)
@@ -148,13 +149,14 @@ class CDPConnection:
                 if "id" in data:
                     # Response to a command
                     msg_id = data["id"]
-                    if msg_id in self._callbacks:
+                    future = self._callbacks.pop(msg_id, None)
+                    if future is not None and not future.done():
                         if "error" in data:
-                            self._callbacks[msg_id].set_exception(
+                            future.set_exception(
                                 RuntimeError(data["error"].get("message", "CDP error"))
                             )
                         else:
-                            self._callbacks[msg_id].set_result(data.get("result", {}))
+                            future.set_result(data.get("result", {}))
 
                 elif "method" in data:
                     # Event
@@ -166,8 +168,16 @@ class CDPConnection:
                             except Exception as e:
                                 logger.warning(f"Event handler error: {e}")
         except Exception as e:
+            disconnect_err = e
             if self._ws and not self._is_closed():
                 logger.error(f"CDP read loop error: {e}")
+        finally:
+            pending = list(self._callbacks.values())
+            self._callbacks.clear()
+            err = RuntimeError(f"CDP connection closed: {disconnect_err}" if disconnect_err else "CDP connection closed")
+            for future in pending:
+                if not future.done():
+                    future.set_exception(err)
 
     def _is_closed(self) -> bool:
         """Check if WebSocket is closed (compatible with websockets 16+)."""
@@ -207,7 +217,7 @@ class CDPConnection:
         self._msg_id += 1
         msg_id = self._msg_id
 
-        future = asyncio.get_event_loop().create_future()
+        future = asyncio.get_running_loop().create_future()
         self._callbacks[msg_id] = future
 
         message = {"id": msg_id, "method": method}
@@ -216,13 +226,13 @@ class CDPConnection:
         if session_id:
             message["sessionId"] = session_id
 
-        await self._ws.send(json.dumps(message))
-
         try:
+            await self._ws.send(json.dumps(message))
             return await asyncio.wait_for(future, timeout=timeout)
         except asyncio.TimeoutError:
-            self._callbacks.pop(msg_id, None)
             raise RuntimeError(f"CDP command timed out: {method}")
+        finally:
+            self._callbacks.pop(msg_id, None)
 
     # ── High-level methods ────────────────────────────────────────
 

@@ -714,12 +714,12 @@ class CDPProxy:
 
         await inject_stealth_script(self)
         await inject_cookies(self)
-        asyncio.ensure_future(inject_via_raw_cdp(self))
+        self._raw_cdp_task = asyncio.create_task(inject_via_raw_cdp(self))
 
         self._app = self._create_app()
         self._app.freeze()
         server = web.Server(self._app._handle, request_factory=self._app._make_request)
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         self._raw_server = await loop.create_server(
             _LenientServerFactory(server), self.config.host, self.config.port
         )
@@ -774,6 +774,14 @@ class CDPProxy:
         print(f"{'=' * 60}\n")
 
     async def stop(self):
+        raw_cdp_task = getattr(self, "_raw_cdp_task", None)
+        if raw_cdp_task is not None and not raw_cdp_task.done():
+            raw_cdp_task.cancel()
+            try:
+                await raw_cdp_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._raw_cdp_task = None
         if self._refresher:
             await self._refresher.stop()
         if self._extension_bridge:
