@@ -9,7 +9,7 @@ when encryption is configured. Uses TokenadeEncryptor (AES-256-GCM).
 import logging
 import os
 import struct
-import sys
+import tempfile
 from pathlib import Path
 from typing import Optional, Dict
 
@@ -20,6 +20,29 @@ _ENCRYPTED_HEADER_SIZE = len(_ENCRYPTED_MAGIC) + 4  # magic + version
 _MIN_ENCRYPTED_SIZE = (
     _ENCRYPTED_HEADER_SIZE + 16 + 12 + 16  # salt + nonce + AES-GCM tag
 )
+_MIN_ENCRYPTED_SIZE_V1 = _MIN_ENCRYPTED_SIZE + 32  # + HMAC-SHA256
+
+
+def atomic_write_private(path: Path, data: bytes) -> None:
+    """Atomically write bytes with 0o600 permissions (POSIX) without mutating umask."""
+    parent = path.parent
+    if not parent.exists():
+        raise FileNotFoundError(f"Parent directory does not exist: {parent}")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def is_encrypted_file(file_path: str) -> bool:
@@ -41,7 +64,8 @@ def is_encrypted_file(file_path: str) -> bool:
         version = struct.unpack(">I", header[len(_ENCRYPTED_MAGIC):])[0]
         if version not in (1, 2):
             return False
-        return os.path.getsize(file_path) >= _MIN_ENCRYPTED_SIZE
+        min_size = _MIN_ENCRYPTED_SIZE_V1 if version == 1 else _MIN_ENCRYPTED_SIZE
+        return os.path.getsize(file_path) >= min_size
     except (OSError, IOError, struct.error):
         return False
 
@@ -152,17 +176,7 @@ def save_encrypted(
 
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-
-    if sys.platform != 'win32':
-        umask = os.umask(0o177)
-        try:
-            with open(path, "wb") as f:
-                f.write(encrypted)
-        finally:
-            os.umask(umask)
-    else:
-        with open(path, "wb") as f:
-            f.write(encrypted)
+    atomic_write_private(path, encrypted)
 
     logger.info(f"Session saved (encrypted): {path}")
     return str(path.absolute())

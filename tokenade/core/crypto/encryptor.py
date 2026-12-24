@@ -113,16 +113,24 @@ class TokenadeEncryptor:
         from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
         from cryptography.hazmat.primitives import hashes
 
-        # Verify magic and version
-        if encrypted[:len(MAGIC)] != MAGIC:
+        # Verify magic, header length, and version
+        header_len = len(MAGIC) + 4
+        if len(encrypted) < header_len or encrypted[:len(MAGIC)] != MAGIC:
             raise ValueError("Invalid file format")
 
-        version = struct.unpack('>I', encrypted[len(MAGIC):len(MAGIC) + 4])[0]
+        version = struct.unpack('>I', encrypted[len(MAGIC):header_len])[0]
         if version not in (1, VERSION):
             raise ValueError(f"Unsupported version: {version}")
 
-        # Extract components
-        offset = len(MAGIC) + 4
+        # Extract components with strict minimum-length checks
+        offset = header_len
+        min_v1 = header_len + SALT_SIZE + NONCE_SIZE + 16 + HMAC_SIZE
+        min_v2 = header_len + SALT_SIZE + NONCE_SIZE + 16
+        if version == 1 and len(encrypted) < min_v1:
+            raise ValueError("Wrong password or corrupted data")
+        if version == VERSION and len(encrypted) < min_v2:
+            raise ValueError("Wrong password or corrupted data")
+
         salt = encrypted[offset:offset + SALT_SIZE]
         offset += SALT_SIZE
 
@@ -187,21 +195,14 @@ class TokenadeEncryptor:
         Returns:
             Path to encrypted file
         """
+        from pathlib import Path
+        from tokenade.core.crypto.at_rest import atomic_write_private
+
         with open(input_path, 'rb') as f:
             data = f.read()
 
         encrypted = self.encrypt(data, password)
-
-        if sys.platform != 'win32':
-            umask = os.umask(0o177)
-            try:
-                with open(output_path, 'wb') as f:
-                    f.write(encrypted)
-            finally:
-                os.umask(umask)
-        else:
-            with open(output_path, 'wb') as f:
-                f.write(encrypted)
+        atomic_write_private(Path(output_path), encrypted)
 
         logger.info(f"File encrypted: {input_path} -> {output_path}")
         return output_path
@@ -218,21 +219,14 @@ class TokenadeEncryptor:
         Returns:
             Path to decrypted file
         """
+        from pathlib import Path
+        from tokenade.core.crypto.at_rest import atomic_write_private
+
         with open(input_path, 'rb') as f:
             encrypted = f.read()
 
         decrypted = self.decrypt(encrypted, password)
-
-        if sys.platform != 'win32':
-            umask = os.umask(0o177)
-            try:
-                with open(output_path, 'wb') as f:
-                    f.write(decrypted)
-            finally:
-                os.umask(umask)
-        else:
-            with open(output_path, 'wb') as f:
-                f.write(decrypted)
+        atomic_write_private(Path(output_path), decrypted)
 
         logger.info(f"File decrypted: {input_path} -> {output_path}")
         return output_path
@@ -288,7 +282,7 @@ def decrypt_session(encrypted_file: str, password: str, output: Optional[str] = 
         Path to decrypted file
     """
     if not output:
-        output = encrypted_file.replace('.encrypted', '')
+        output = encrypted_file.removesuffix('.encrypted')
         if output == encrypted_file:
             output = encrypted_file + '.decrypted'
 

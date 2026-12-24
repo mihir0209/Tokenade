@@ -156,6 +156,8 @@ class CredentialManager:
             body = data
             legacy = True
 
+        if len(body) < 44:
+            raise ValueError("Invalid encrypted credential payload")
         salt = body[:16]
         nonce = body[16:28]
         tag = body[28:44]
@@ -225,16 +227,19 @@ class CredentialManager:
             encrypt_file: Encrypt the accounts file
             master_password: Required if encrypt_file=True
         """
-        # Store passwords in keyring
+        from tokenade.core.crypto.at_rest import atomic_write_private
+
+        # Store passwords in keyring and track which actually succeeded
+        keyring_saved = set()
         if use_keyring and self._keyring_available:
             for account in accounts:
-                if account.password:
-                    self._set_keyring_password(account.email, account.password)
+                if account.password and self._set_keyring_password(account.email, account.password):
+                    keyring_saved.add(account.email)
 
         # Prepare data for storage
         storage_data = []
         for account in accounts:
-            if use_keyring and self._keyring_available:
+            if use_keyring and self._keyring_available and (not account.password or account.email in keyring_saved):
                 acc_dict = account.to_dict(include_password=False)
                 acc_dict["password"] = ""
             else:
@@ -248,9 +253,9 @@ class CredentialManager:
             encrypted = self._encrypt_data(json.dumps(storage_data), master_password)
             storage_data = {"encrypted": encrypted, "version": 2}
 
-        # Save to file
-        with open(self.accounts_file, "w") as f:
-            json.dump(storage_data, f, indent=2)
+        # Save atomically with 0o600 permissions
+        self.accounts_file.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_private(self.accounts_file, json.dumps(storage_data, indent=2).encode("utf-8"))
 
         logger.info(f"Saved {len(accounts)} accounts to {self.accounts_file}")
 
@@ -441,11 +446,22 @@ class SecureSessionStorage:
             "ciphertext": b64encode(ciphertext).decode(),
         }
 
-        filepath = self.sessions_dir / filename
-        with open(filepath, "w") as f:
-            json.dump(encrypted_data, f, indent=2)
+        from tokenade.core.crypto.at_rest import atomic_write_private
+
+        filepath = self._resolve_session_path(filename)
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_private(filepath, json.dumps(encrypted_data, indent=2).encode("utf-8"))
 
         return filepath
+
+    def _resolve_session_path(self, filename: str) -> Path:
+        if not filename or "\x00" in filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+            raise ValueError(f"Invalid session filename: {filename!r}")
+        base = self.sessions_dir.resolve()
+        candidate = (base / filename).resolve()
+        if not candidate.is_relative_to(base):
+            raise ValueError(f"Session filename escapes directory: {filename!r}")
+        return candidate
 
     def load_session(self, filename: str, password: str) -> Dict:
         """
@@ -460,7 +476,7 @@ class SecureSessionStorage:
         """
         from Crypto.Cipher import AES
 
-        filepath = self.sessions_dir / filename
+        filepath = self._resolve_session_path(filename)
         with open(filepath, "r") as f:
             encrypted_data = json.load(f)
 
@@ -475,7 +491,7 @@ class SecureSessionStorage:
             if (
                 not isinstance(iterations, int)
                 or isinstance(iterations, bool)
-                or not (1 <= iterations <= self._KDF_MAX_ITERATIONS)
+                or not (100_000 <= iterations <= self._KDF_MAX_ITERATIONS)
             ):
                 raise ValueError("Invalid PBKDF2 iteration count in session file")
             key = self._derive_key(password, salt, legacy=False, iterations=iterations)

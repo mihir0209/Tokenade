@@ -46,7 +46,7 @@ class ShareConfig:
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "encryption_key": self.encryption_key,
+            "has_encryption_key": bool(self.encryption_key),
             "expiry_hours": self.expiry_hours,
             "max_uses": self.max_uses,
             "require_password": self.require_password,
@@ -70,7 +70,7 @@ class ShareResult:
             "share_id": self.share_id,
             "qr_code_path": self.qr_code_path,
             "expiry": self.expiry,
-            "encrypted_data": self.encrypted_data[:100] + "..." if self.encrypted_data else "",
+            "has_encrypted_data": bool(self.encrypted_data),
         }
 
 
@@ -106,6 +106,18 @@ class ShareToken:
             "current_uses": self.current_uses,
             "revoked": self.revoked,
             "is_valid": self.is_valid,
+        }
+
+    def to_storage_dict(self) -> Dict[str, Any]:
+        return {
+            "share_id": self.share_id,
+            "encrypted_data": self.encrypted_data,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "max_uses": self.max_uses,
+            "current_uses": self.current_uses,
+            "password_hash": self.password_hash,
+            "revoked": self.revoked,
         }
 
 
@@ -242,22 +254,25 @@ class SessionSharer:
             return None
 
         if token.password_hash:
+            import hmac
+
             if not password:
                 logger.error("Password required for this share")
                 return None
 
             password_hash = hashlib.sha256(password.encode()).hexdigest()
-            if password_hash != token.password_hash:
+            if not hmac.compare_digest(password_hash, token.password_hash):
                 logger.error("Invalid password")
                 return None
 
         try:
+            from tokenade.core.crypto.at_rest import atomic_write_private
+
             decrypted = self._decrypt(token.encrypted_data)
+            if output_path:
+                atomic_write_private(Path(output_path), decrypted)
             token.current_uses += 1
             self._save_tokens()
-
-            if output_path:
-                Path(output_path).write_bytes(decrypted)
 
             return decrypted
 
@@ -298,15 +313,18 @@ class SessionSharer:
 
         return len(expired)
 
-    def _encrypt(self, data: bytes) -> str:
-        """Encrypt data using AES-256-CBC."""
+    def _derive_fernet_key(self) -> bytes:
         key = self._get_encryption_key()
+        if len(key) != 32:
+            key = hashlib.sha256(key).digest()
+        return base64.urlsafe_b64encode(key)
 
+    def _encrypt(self, data: bytes) -> str:
+        """Encrypt data using Fernet (AES-128-CBC + HMAC-SHA256)."""
         try:
             from cryptography.fernet import Fernet
 
-            fernet_key = base64.urlsafe_b64encode(key[:32])
-            fernet = Fernet(fernet_key)
+            fernet = Fernet(self._derive_fernet_key())
             encrypted = fernet.encrypt(data)
             return base64.urlsafe_b64encode(encrypted).decode()
 
@@ -314,14 +332,11 @@ class SessionSharer:
             raise RuntimeError("cryptography is required for share encryption") from e
 
     def _decrypt(self, encrypted: str) -> bytes:
-        """Decrypt data using AES-256-CBC."""
-        key = self._get_encryption_key()
-
+        """Decrypt data using Fernet (AES-128-CBC + HMAC-SHA256)."""
         try:
             from cryptography.fernet import Fernet
 
-            fernet_key = base64.urlsafe_b64encode(key[:32])
-            fernet = Fernet(fernet_key)
+            fernet = Fernet(self._derive_fernet_key())
             decrypted = fernet.decrypt(base64.urlsafe_b64decode(encrypted))
             return decrypted
 
@@ -333,7 +348,9 @@ class SessionSharer:
         if self.config.encryption_key:
             return self.config.encryption_key.encode()
 
-        key_file = Path("~/.tokenade/share_key").expanduser()
+        from tokenade.core.utils.paths import tokenade_home
+
+        key_file = tokenade_home() / ".tokenade" / "share_key"
         if key_file.exists():
             return key_file.read_bytes()
 
@@ -352,6 +369,8 @@ class SessionSharer:
                     data = json.load(f)
 
                 for token_data in data:
+                    token_data = dict(token_data)
+                    token_data.pop("is_valid", None)
                     token = ShareToken(**token_data)
                     self._tokens[token.share_id] = token
 
@@ -359,14 +378,13 @@ class SessionSharer:
                 logger.warning(f"Failed to load share tokens: {e}")
 
     def _save_tokens(self) -> None:
-        """Save tokens to storage."""
+        """Save tokens to storage atomically with 0o600 permissions."""
         try:
-            self._token_store.parent.mkdir(parents=True, exist_ok=True)
+            from tokenade.core.crypto.at_rest import atomic_write_private
 
-            data = [token.to_dict() for token in self._tokens.values()]
-
-            with open(self._token_store, "w") as f:
-                json.dump(data, f, indent=2)
+            self._token_store.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            data = [token.to_storage_dict() for token in self._tokens.values()]
+            atomic_write_private(self._token_store, json.dumps(data, indent=2).encode("utf-8"))
 
         except Exception as e:
             logger.warning(f"Failed to save share tokens: {e}")
