@@ -217,10 +217,11 @@ class TokenadeProxy:
                 body = rewrite_css_for_proxy(body, target_url)
             return web.Response(status=response.status, headers=resp_headers, body=body)
         except Exception as e:
+            import html as html_mod
             logger.error(f"Site proxy error: {e}")
             self.stats["errors"] += 1
             return web.Response(
-                text=f"<html><body><h1>Proxy Error</h1><p>{e}</p></body></html>",
+                text=f"<html><body><h1>Proxy Error</h1><p>{html_mod.escape(str(e), quote=True)}</p></body></html>",
                 content_type="text/html", status=502,
             )
 

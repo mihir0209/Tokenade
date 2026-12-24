@@ -8,24 +8,32 @@
 // immune to page Content Security Policies that would block inline injection.
 const MAIN_WORLD_SCRIPT_ID = 'tokenade-main-world';
 
-async function registerMainWorldBridge() {
-  try {
-    await chrome.scripting.unregisterContentScripts({ ids: [MAIN_WORLD_SCRIPT_ID] });
-  } catch (_) { /* not registered yet */ }
-  try {
-    await chrome.scripting.registerContentScripts([{
-      id: MAIN_WORLD_SCRIPT_ID,
-      matches: ['<all_urls>'],
-      js: ['content-main.js'],
-      runAt: 'document_start',
-      world: 'MAIN',
-    }]);
-  } catch (err) {
-    console.error('registerMainWorldBridge failed:', err);
-  }
+let _registerBridgeInFlight = null;
+
+function registerMainWorldBridge() {
+  if (_registerBridgeInFlight) return _registerBridgeInFlight;
+  _registerBridgeInFlight = (async () => {
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [MAIN_WORLD_SCRIPT_ID] });
+    } catch (_) { /* not registered yet */ }
+    try {
+      await chrome.scripting.registerContentScripts([{
+        id: MAIN_WORLD_SCRIPT_ID,
+        matches: ['<all_urls>'],
+        js: ['content-main.js'],
+        runAt: 'document_start',
+        world: 'MAIN',
+      }]);
+    } catch (err) {
+      console.error('registerMainWorldBridge failed:', err);
+    }
+  })().finally(() => {
+    _registerBridgeInFlight = null;
+  });
+  return _registerBridgeInFlight;
 }
 
-chrome.runtime.onInstalled.addListener(registerMainWorldBridge);
+chrome.runtime.onInstalled.addListener(() => { registerMainWorldBridge(); });
 registerMainWorldBridge();
 
 // Extension install handler

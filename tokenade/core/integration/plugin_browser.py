@@ -136,12 +136,21 @@ var searchQuery = '';
 
 function renderFilters() {
     var el = document.getElementById('filters');
-    var html = '<button class="filter-btn active" onclick="setCategory(null)">All</button>';
+    el.textContent = '';
+    var allBtn = document.createElement('button');
+    allBtn.className = 'filter-btn' + (activeCategory === null ? ' active' : '');
+    allBtn.textContent = 'All';
+    allBtn.addEventListener('click', function() { setCategory(null); });
+    el.appendChild(allBtn);
+
     CATEGORIES.forEach(function(c) {
         var count = ALL_PLUGINS.filter(function(p) { return p.category === c.name; }).length;
-        html += '<button class="filter-btn" onclick="setCategory(\'' + c.name + '\')">' + (c.icon || '') + ' ' + c.name + ' (' + count + ')</button>';
+        var btn = document.createElement('button');
+        btn.className = 'filter-btn' + (activeCategory === c.name ? ' active' : '');
+        btn.textContent = (c.icon || '') + ' ' + String(c.name || '') + ' (' + count + ')';
+        btn.addEventListener('click', function() { setCategory(c.name); });
+        el.appendChild(btn);
     });
-    el.innerHTML = html;
 }
 
 function setCategory(cat) {
@@ -180,28 +189,44 @@ function renderPlugins() {
     empty.style.display = 'none';
 
     el.innerHTML = filtered.map(function(p) {
-        var stars = p.rating ? '<span class="rating">&#9733; ' + p.rating.toFixed(1) + ' (' + (p.review_count || 0) + ')</span>' : '';
+        var stars = p.rating ? '<span class="rating">&#9733; ' + Number(p.rating).toFixed(1) + ' (' + Number(p.review_count || 0) + ')</span>' : '';
         var verified = p.verified ? ' <span class="verified" title="Verified">&#10003;</span>' : '';
         var tags = (p.tags || []).map(function(t) { return '<span class="tag">' + esc(t) + '</span>'; }).join('');
+        var safeName = esc(p.name);
         return '<div class="card">' +
             '<div class="card-header"><div>' +
-            '<div class="card-title">' + esc(p.name) + verified + '</div>' +
+            '<div class="card-title">' + safeName + verified + '</div>' +
             '<div class="card-version">v' + esc(p.version || '?') + '</div>' +
             '</div></div>' +
             '<div class="card-desc">' + esc(p.description || '') + '</div>' +
             '<div class="card-meta">' + stars +
-            ' <span class="downloads">&#8595; ' + formatNum(p.downloads || 0) + '</span>' +
+            ' <span class="downloads">&#8595; ' + formatNum(Number(p.downloads || 0)) + '</span>' +
             ' <span>by ' + esc(p.author || 'unknown') + '</span></div>' +
             '<div class="card-tags">' + tags + '</div>' +
             '<div class="card-actions">' +
-            '<button class="btn btn-primary" onclick="installPlugin(\'' + esc(p.name) + '\')">Install</button>' +
-            '<button class="btn btn-secondary" onclick="copyInstall(\'' + esc(p.name) + '\')">Copy command</button>' +
+            '<button class="btn btn-primary" data-action="install" data-name="' + safeName + '">Install</button>' +
+            '<button class="btn btn-secondary" data-action="copy" data-name="' + safeName + '">Copy command</button>' +
             '</div></div>';
     }).join('');
 }
 
-function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function esc(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 function formatNum(n) { return n >= 1000 ? (n/1000).toFixed(1) + 'k' : n; }
+
+document.getElementById('plugins').addEventListener('click', function(e) {
+    var btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    var name = btn.getAttribute('data-name') || '';
+    if (btn.getAttribute('data-action') === 'install') installPlugin(name);
+    else if (btn.getAttribute('data-action') === 'copy') copyInstall(name);
+});
 
 function installPlugin(name) {
     var cmd = 'tokenade plugin install ' + name;
@@ -229,6 +254,17 @@ renderPlugins();
 </html>"""
 
 
+def _script_safe_json(data: List[Dict]) -> str:
+    return (
+        json.dumps(data)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def generate_marketplace_html(
     plugins: List[Dict],
     categories: List[Dict],
@@ -236,8 +272,8 @@ def generate_marketplace_html(
     title: str = "Tokenade Plugin Marketplace",
 ) -> str:
     """Generate a static HTML marketplace page."""
-    plugins_json = json.dumps(plugins)
-    categories_json = json.dumps(categories)
+    plugins_json = _script_safe_json(plugins)
+    categories_json = _script_safe_json(categories)
 
     html_content = HTML_TEMPLATE
     html_content = html_content.replace("TOKENADE_TITLE", html_mod.escape(title))

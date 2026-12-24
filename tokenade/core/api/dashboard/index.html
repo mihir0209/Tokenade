@@ -508,6 +508,16 @@
     let sessionCache = [];
     let timelineEvents = JSON.parse(localStorage.getItem('tokenade_timeline') || '[]');
 
+    // --- HTML escaping ---
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     // --- API ---
     async function api(path, opts) {
       const r = await fetch(`${API}${path}`, opts);
@@ -539,8 +549,8 @@
       container.innerHTML = `<div class="timeline">
         ${events.slice(0, 50).map(e => `
           <div class="timeline-item ${e.type === 'error' ? 'error' : e.type === 'warning' ? 'warning' : ''}">
-            <div class="timeline-time">${timeAgo(e.time)}</div>
-            <div class="timeline-msg">${e.msg}</div>
+            <div class="timeline-time">${esc(timeAgo(e.time))}</div>
+            <div class="timeline-msg">${esc(e.msg)}</div>
           </div>
         `).join('')}
       </div>`;
@@ -591,9 +601,9 @@
           <div class="health-fill" style="width:${pct(healthy)}%; background: var(--accent)"></div>
         </div>
         <div style="display:flex;gap:6px;margin-top:4px;">
-          <span class="badge badge-green">${healthy}</span>
-          <span class="badge badge-yellow">${warn}</span>
-          <span class="badge badge-red">${expired}</span>
+          <span class="badge badge-green">${Number(healthy) || 0}</span>
+          <span class="badge badge-yellow">${Number(warn) || 0}</span>
+          <span class="badge badge-red">${Number(expired) || 0}</span>
         </div>`;
     }
 
@@ -633,25 +643,27 @@
         }
 
         tbody.innerHTML = sessions.map(s => {
-          total += s.cookie_count;
+          total += Number(s.cookie_count) || 0;
           const domains = (s.domains || []).slice(0, 3).join(', ') + ((s.domains || []).length > 3 ? '...' : '');
+          const score = Number(s.health_score);
+          const safePath = esc(s.path || '');
           return `<tr>
             <td>
-              <div class="session-name">${s.site_name || 'unknown'}</div>
-              <div class="session-browser">${s.source_browser || '?'}</div>
+              <div class="session-name">${esc(s.site_name || 'unknown')}</div>
+              <div class="session-browser">${esc(s.source_browser || '?')}</div>
             </td>
-            <td><strong>${s.cookie_count}</strong></td>
+            <td><strong>${Number(s.cookie_count) || 0}</strong></td>
             <td>${s.health_score != null
               ? `<div style="display:flex;align-items:center;gap:8px">
-                  <span style="font-size:0.85em;font-weight:600;color:${s.health_score>=70?'var(--accent)':s.health_score>=40?'var(--yellow)':'var(--red)'}">${Math.round(s.health_score)}%</span>
+                  <span style="font-size:0.85em;font-weight:600;color:${score>=70?'var(--accent)':score>=40?'var(--yellow)':'var(--red)'}">${Math.round(score)}%</span>
                 </div>`
               : '<span class="badge badge-gray">N/A</span>'
             }</td>
-            <td><div class="session-domains">${domains || '-'}</div></td>
-            <td>${timeAgo(s.modified_at || s.created_at)}</td>
+            <td><div class="session-domains">${esc(domains || '-')}</div></td>
+            <td>${esc(timeAgo(s.modified_at || s.created_at))}</td>
             <td>
-              <button class="btn" onclick="viewSession('${s.path}')">Details</button>
-              <button class="btn btn-danger" onclick="deleteSession('${s.path}')">Delete</button>
+              <button class="btn" data-action="view" data-path="${safePath}">Details</button>
+              <button class="btn btn-danger" data-action="delete" data-path="${safePath}">Delete</button>
             </td>
           </tr>`;
         }).join('');
@@ -661,6 +673,14 @@
         toast(`Failed to load sessions: ${e.message}`, 'error');
       }
     }
+
+    document.getElementById('sessions-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const p = btn.getAttribute('data-path') || '';
+      if (btn.getAttribute('data-action') === 'view') viewSession(p);
+      else if (btn.getAttribute('data-action') === 'delete') deleteSession(p);
+    });
 
     async function loadMonitor() {
       try {
@@ -723,16 +743,19 @@
             <p>No sessions registered for monitoring.</p>
           </div></td></tr>`;
         } else {
-          tbody.innerHTML = sessions.map(x => `<tr>
-            <td><strong>${x.id}</strong></td>
-            <td>${x.site || '-'}</td>
-            <td>
-              <span style="font-weight:600;color:${x.health>=70?'var(--accent)':x.health>=40?'var(--yellow)':'var(--red)'}">${Math.round(x.health)}%</span>
-            </td>
-            <td>${x.cookies || 0}</td>
-            <td>${x.last_check ? timeAgo(x.last_check) : '-'}</td>
-            <td>${x.refreshes || 0}</td>
-          </tr>`).join('');
+          tbody.innerHTML = sessions.map(x => {
+            const hScore = Number(x.health) || 0;
+            return `<tr>
+              <td><strong>${esc(x.id)}</strong></td>
+              <td>${esc(x.site || '-')}</td>
+              <td>
+                <span style="font-weight:600;color:${hScore>=70?'var(--accent)':hScore>=40?'var(--yellow)':'var(--red)'}">${Math.round(hScore)}%</span>
+              </td>
+              <td>${Number(x.cookies) || 0}</td>
+              <td>${x.last_check ? esc(timeAgo(x.last_check)) : '-'}</td>
+              <td>${Number(x.refreshes) || 0}</td>
+            </tr>`;
+          }).join('');
         }
 
         // Load events
@@ -746,8 +769,8 @@
             container.innerHTML = `<div class="timeline">
               ${events.map(e => `
                 <div class="timeline-item ${e.event_type === 'error' ? 'error' : e.event_type === 'expiry_warning' ? 'warning' : ''}">
-                  <div class="timeline-time">${timeAgo(e.timestamp * 1000)}</div>
-                  <div class="timeline-msg"><strong>${e.session_id}</strong> — ${e.message}</div>
+                  <div class="timeline-time">${esc(timeAgo(e.timestamp * 1000))}</div>
+                  <div class="timeline-msg"><strong>${esc(e.session_id)}</strong> — ${esc(e.message)}</div>
                 </div>
               `).join('')}
             </div>`;
@@ -792,12 +815,12 @@
           return;
         }
         tbody.innerHTML = targets.map(t => `<tr>
-          <td><strong>${t.name}</strong></td>
-          <td>${t.browser}</td>
-          <td><div class="session-domains">${(t.domains||[]).join(', ')}</div></td>
-          <td>${t.last_cookie_count || 0}</td>
-          <td>${t.last_sync ? timeAgo(t.last_sync) : 'never'}</td>
-          <td>${t.sync_count || 0}</td>
+          <td><strong>${esc(t.name)}</strong></td>
+          <td>${esc(t.browser)}</td>
+          <td><div class="session-domains">${esc((t.domains||[]).join(', '))}</div></td>
+          <td>${Number(t.last_cookie_count) || 0}</td>
+          <td>${t.last_sync ? esc(timeAgo(t.last_sync)) : 'never'}</td>
+          <td>${Number(t.sync_count) || 0}</td>
         </tr>`).join('');
       } catch {
         document.getElementById('sync-targets').textContent = '-';
@@ -810,9 +833,10 @@
         const id = path.split('/').pop().replace('.tokenade', '').replace('.json', '');
         let html = '';
         try {
-          const m = await api(`/api/monitor/sessions/${id}`);
+          const m = await api(`/api/monitor/sessions/${encodeURIComponent(id)}`);
+          const score = Number(m.health_score) || 0;
           html += `<div style="margin-bottom:16px">
-            <span style="font-size:1.4em;font-weight:700;color:${m.health_score>=70?'var(--accent)':m.health_score>=40?'var(--yellow)':'var(--red)'}">${Math.round(m.health_score)}%</span>
+            <span style="font-size:1.4em;font-weight:700;color:${score>=70?'var(--accent)':score>=40?'var(--yellow)':'var(--red)'}">${Math.round(score)}%</span>
             <span style="color:var(--text2);margin-left:8px">health score</span>
           </div>`;
           html += healthBar(m.healthy_cookies, m.warning_cookies, m.expired_cookies);
@@ -825,10 +849,10 @@
               const cls = c.health === 'healthy' ? 'badge-green' : c.health === 'warning' ? 'badge-yellow' : 'badge-red';
               const rem = c.remaining_seconds > 0 ? `${Math.floor(c.remaining_seconds/3600)}h` : 'exp';
               html += `<div class="cookie-row">
-                <span class="cookie-name">${c.name}</span>
-                <span class="cookie-domain hide-mobile">${c.domain}</span>
-                <span><span class="badge ${cls}">${c.health}</span></span>
-                <span class="hide-mobile" style="color:var(--text3)">${rem}</span>
+                <span class="cookie-name">${esc(c.name)}</span>
+                <span class="cookie-domain hide-mobile">${esc(c.domain)}</span>
+                <span><span class="badge ${cls}">${esc(c.health)}</span></span>
+                <span class="hide-mobile" style="color:var(--text3)">${esc(rem)}</span>
               </div>`;
             });
             html += '</div>';
@@ -836,7 +860,7 @@
 
           if (m.issues?.length) {
             html += '<div style="margin-top:16px;font-weight:600;color:var(--red);font-size:0.85em;margin-bottom:8px">Issues</div>';
-            m.issues.forEach(i => { html += `<div class="issue-item">⚠ ${i}</div>`; });
+            m.issues.forEach(i => { html += `<div class="issue-item">⚠ ${esc(i)}</div>`; });
           }
         } catch {
           html = '<div class="empty-state"><p>Start the proxy to enable monitoring.</p></div>';
@@ -859,7 +883,7 @@
     function populateDiffSelects() {
       const opts = sessionCache.map(s => {
         const id = s.path.split('/').pop().replace('.tokenade', '').replace('.json', '');
-        return `<option value="${id}">${s.site_name || id} (${s.cookie_count} cookies)</option>`;
+        return `<option value="${esc(id)}">${esc(s.site_name || id)} (${Number(s.cookie_count) || 0} cookies)</option>`;
       }).join('');
       const ph = '<option value="">Select session...</option>';
       document.getElementById('diff-session-a').innerHTML = ph + opts;
@@ -883,8 +907,8 @@
 
       try {
         const [dataA, dataB] = await Promise.all([
-          api(`/api/sessions/${a}`),
-          api(`/api/sessions/${b}`)
+          api(`/api/sessions/${encodeURIComponent(a)}`),
+          api(`/api/sessions/${encodeURIComponent(b)}`)
         ]);
 
         const cookiesA = dataA.cookies || [];
@@ -903,13 +927,13 @@
           const cb = mapB[key];
           if (ca && !cb) {
             removed++;
-            rows += `<tr class="removed"><td class="marker removed">-</td><td>${ca.name}</td><td>${ca.domain}</td></tr>`;
+            rows += `<tr class="removed"><td class="marker removed">-</td><td>${esc(ca.name)}</td><td>${esc(ca.domain)}</td></tr>`;
           } else if (!ca && cb) {
             added++;
-            rows += `<tr class="added"><td class="marker added">+</td><td>${cb.name}</td><td>${cb.domain}</td></tr>`;
+            rows += `<tr class="added"><td class="marker added">+</td><td>${esc(cb.name)}</td><td>${esc(cb.domain)}</td></tr>`;
           } else {
             unchanged++;
-            rows += `<tr class="unchanged"><td class="marker"> </td><td>${ca.name}</td><td>${ca.domain}</td></tr>`;
+            rows += `<tr class="unchanged"><td class="marker"> </td><td>${esc(ca.name)}</td><td>${esc(ca.domain)}</td></tr>`;
           }
         });
 
@@ -961,7 +985,7 @@
       if (!confirm('Delete this session?')) return;
       try {
         const id = path.split('/').pop().replace('.tokenade', '').replace('.json', '');
-        await api(`/api/sessions/${id}`, { method: 'DELETE' });
+        await api(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
         toast('Session deleted');
         addTimelineEvent('export', `Deleted session ${id}`);
         await loadSessions();
@@ -984,7 +1008,8 @@
     // --- WebSocket ---
     function connectWebSocket() {
       try {
-        const wsUrl = `ws://${window.location.host}/ws/events`;
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${proto}//${window.location.host}/ws/events`;
         ws = new WebSocket(wsUrl);
         ws.onopen = () => {
           addTimelineEvent('info', 'WebSocket connected');

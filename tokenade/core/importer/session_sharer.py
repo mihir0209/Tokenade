@@ -14,10 +14,14 @@ Features:
 
 import base64
 import hashlib
+import hmac
+import html as html_mod
 import json
 import logging
+import os
 import secrets
 import smtplib
+import ssl
 import time
 from dataclasses import dataclass, field
 from email.mime.multipart import MIMEMultipart
@@ -27,6 +31,36 @@ from typing import Optional, Dict, Tuple, List
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_child_path(base_dir: Path, raw_id: str, suffix: str = ".json") -> Path:
+    """Resolve raw_id under base_dir, rejecting path traversal."""
+    if not raw_id or "\x00" in raw_id or "/" in raw_id or "\\" in raw_id or raw_id in (".", "..") or ".." in raw_id:
+        raise ValueError(f"Invalid identifier: {raw_id!r}")
+    base_resolved = base_dir.resolve()
+    candidate = (base_resolved / f"{raw_id}{suffix}").resolve()
+    if not candidate.is_relative_to(base_resolved):
+        raise ValueError(f"Identifier escapes directory: {raw_id!r}")
+    return candidate
+
+
+def _write_private_text(path: Path, text: str) -> None:
+    """Write UTF-8 text creating the file with 0o600 permissions."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _script_safe_json(obj: Dict) -> str:
+    """Serialize JSON safe for embedding inside an inline <script> tag."""
+    return (
+        json.dumps(obj, indent=2)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 @dataclass
@@ -111,10 +145,14 @@ class SessionSharer:
         created_at = time.time()
         expires_at = created_at + (config.expiry_hours * 3600)
 
-        # Hash password if provided
+        # Hash password and encrypt stored payload if password-protected
         password_hash = None
-        if config.password_protected and config.password:
+        stored_session_data = session
+        if config.password_protected:
+            if not config.password:
+                raise ValueError("password is required when password_protected=True")
             password_hash = hashlib.sha256(config.password.encode()).hexdigest()
+            stored_session_data = self._encrypt_stored_session(session, config.password)
 
         # Create shared session
         shared = SharedSession(
@@ -124,7 +162,7 @@ class SessionSharer:
             max_uses=config.max_uses,
             use_count=0,
             password_hash=password_hash,
-            session_data=session,
+            session_data=stored_session_data,
         )
 
         # Save to storage
@@ -256,15 +294,52 @@ class SessionSharer:
                 logger.warning(f"Shared session {session_id} requires password")
                 return None
             password_hash = hashlib.sha256(password.encode()).hexdigest()
-            if password_hash != shared.password_hash:
+            if not hmac.compare_digest(password_hash, shared.password_hash):
                 logger.warning(f"Invalid password for shared session {session_id}")
+                return None
+
+        session_data = shared.session_data
+        if isinstance(session_data, dict) and session_data.get("__tokenade_encrypted__"):
+            if not password:
+                return None
+            try:
+                session_data = self._decrypt_stored_session(session_data, password)
+            except Exception as exc:
+                logger.warning(f"Failed to decrypt shared session {session_id}: {exc}")
                 return None
 
         # Increment use count
         shared.use_count += 1
         self._save_shared(shared)
 
-        return shared.session_data
+        return session_data
+
+    @staticmethod
+    def _encrypt_stored_session(session: Dict, password: str) -> Dict:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        salt = secrets.token_bytes(16)
+        iv = secrets.token_bytes(12)
+        key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200000)
+        plaintext = json.dumps(session, separators=(",", ":")).encode("utf-8")
+        ct = AESGCM(key).encrypt(iv, plaintext, None)
+        return {
+            "__tokenade_encrypted__": True,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "iv": base64.b64encode(iv).decode("ascii"),
+            "ciphertext": base64.b64encode(ct).decode("ascii"),
+        }
+
+    @staticmethod
+    def _decrypt_stored_session(blob: Dict, password: str) -> Dict:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        salt = base64.b64decode(blob["salt"])
+        iv = base64.b64decode(blob["iv"])
+        ct = base64.b64decode(blob["ciphertext"])
+        key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 200000)
+        plaintext = AESGCM(key).decrypt(iv, ct, None)
+        return json.loads(plaintext.decode("utf-8"))
 
     def load_from_url(self, share_url: str, password: Optional[str] = None) -> Optional[Dict]:
         """
@@ -397,7 +472,7 @@ Generated by Tokenade v2.5.0
             msg.attach(MIMEText(body, "plain"))
 
             with smtplib.SMTP(config.smtp_host, config.smtp_port) as server:
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 if config.smtp_user and config.smtp_password:
                     server.login(config.smtp_user, config.smtp_password)
                 server.sendmail(
@@ -518,15 +593,14 @@ Generated by Tokenade v2.5.0
         )
 
         # Save version
-        version_path = self.versions_dir / f"{version_id}.json"
-        with open(version_path, "w") as f:
-            json.dump({
-                "version_id": version.version_id,
-                "created_at": version.created_at,
-                "cookies_count": version.cookies_count,
-                "changes": version.changes,
-                "session_data": version.session_data,
-            }, f, indent=2)
+        version_path = _safe_child_path(self.versions_dir, version_id)
+        _write_private_text(version_path, json.dumps({
+            "version_id": version.version_id,
+            "created_at": version.created_at,
+            "cookies_count": version.cookies_count,
+            "changes": version.changes,
+            "session_data": version.session_data,
+        }, indent=2))
 
         logger.info(f"Created session version: {version_id}")
         return version_id
@@ -556,7 +630,10 @@ Generated by Tokenade v2.5.0
 
     def load_version(self, version_id: str) -> Optional[Dict]:
         """Load a specific session version."""
-        version_path = self.versions_dir / f"{version_id}.json"
+        try:
+            version_path = _safe_child_path(self.versions_dir, version_id)
+        except ValueError:
+            return None
 
         if not version_path.exists():
             return None
@@ -582,7 +659,7 @@ Generated by Tokenade v2.5.0
 
     def _save_shared(self, shared: SharedSession):
         """Save shared session to storage."""
-        path = self.storage_dir / f"{shared.session_id}.json"
+        path = _safe_child_path(self.storage_dir, shared.session_id)
 
         data = {
             "session_id": shared.session_id,
@@ -594,12 +671,14 @@ Generated by Tokenade v2.5.0
             "session_data": shared.session_data,
         }
 
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2)
+        _write_private_text(path, json.dumps(data, indent=2))
 
     def _load_shared(self, session_id: str) -> Optional[SharedSession]:
         """Load shared session from storage."""
-        path = self.storage_dir / f"{session_id}.json"
+        try:
+            path = _safe_child_path(self.storage_dir, session_id)
+        except ValueError:
+            return None
 
         if not path.exists():
             return None
@@ -613,7 +692,10 @@ Generated by Tokenade v2.5.0
 
     def _delete_shared(self, session_id: str):
         """Delete shared session from storage."""
-        path = self.storage_dir / f"{session_id}.json"
+        try:
+            path = _safe_child_path(self.storage_dir, session_id)
+        except ValueError:
+            return
         if path.exists():
             path.unlink()
 
@@ -624,7 +706,9 @@ def generate_share_html(session: Dict, output_path: str) -> str:
 
     This allows sharing via simple HTML files that work offline.
     """
-    session_json = json.dumps(session, indent=2)
+    session_json = _script_safe_json(session)
+    site_name_escaped = html_mod.escape(str(session.get("site_name", "unknown")), quote=True)
+    created_at_escaped = html_mod.escape(str(session.get("created_at", "unknown")), quote=True)
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -676,7 +760,7 @@ def generate_share_html(session: Dict, output_path: str) -> str:
             <h3>Session Info</h3>
             <div class="info-row">
                 <span class="info-label">Site</span>
-                <span class="info-value">{session.get('site_name', 'unknown')}</span>
+                <span class="info-value">{site_name_escaped}</span>
             </div>
             <div class="info-row">
                 <span class="info-label">Cookies</span>
@@ -684,11 +768,11 @@ def generate_share_html(session: Dict, output_path: str) -> str:
             </div>
             <div class="info-row">
                 <span class="info-label">Created</span>
-                <span class="info-value">{session.get('created_at', 'unknown')}</span>
+                <span class="info-value">{created_at_escaped}</span>
             </div>
         </div>
 
-        <button class="btn" onclick="downloadSession()">
+        <button class="btn" id="download-btn">
             Download Session File (.tokenade)
         </button>
 
@@ -700,22 +784,22 @@ def generate_share_html(session: Dict, output_path: str) -> str:
     <script>
         const sessionData = {session_json};
 
-        function downloadSession() {{
+        document.getElementById('download-btn').addEventListener('click', function downloadSession() {{
             const blob = new Blob([JSON.stringify(sessionData, null, 2)], {{ type: 'application/json' }});
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${{sessionData.site_name || 'session'}}.tokenade`;
+            const safeName = String(sessionData.site_name || 'session').replace(/[^a-zA-Z0-9._-]/g, '_');
+            a.download = `${{safeName}}.tokenade`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
-        }}
+        }});
     </script>
 </body>
 </html>"""
 
-    with open(output_path, "w") as f:
-        f.write(html)
+    _write_private_text(Path(output_path), html)
 
     return output_path
