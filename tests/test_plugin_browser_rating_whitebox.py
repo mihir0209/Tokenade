@@ -83,6 +83,13 @@ class TestRatingSync:
     def rs(self, tmp_path, monkeypatch):
         """RatingSync with home dir overridden to tmp_path."""
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("TOKENADE_HOME", raising=False)
+        monkeypatch.delenv("TOKENADE_DIR", raising=False)
+        monkeypatch.setattr(
+            "tokenade.core.integration.rating_sync.CONFIG_PATH",
+            tmp_path / ".tokenade" / "config.json",
+        )
         # Ensure config dir exists
         (tmp_path / ".tokenade").mkdir(exist_ok=True)
         return RatingSync()
@@ -158,6 +165,9 @@ class TestRatingSync:
 
     def test_load_pat_from_env(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("TOKENADE_HOME", raising=False)
+        monkeypatch.delenv("TOKENADE_DIR", raising=False)
         monkeypatch.setenv("GITHUB_TOKEN", "env_token_123")
         monkeypatch.setattr("tokenade.core.integration.rating_sync.CONFIG_PATH",
                             tmp_path / ".tokenade" / "config.json")
@@ -166,6 +176,9 @@ class TestRatingSync:
 
     def test_load_pat_from_config(self, tmp_path, monkeypatch):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("TOKENADE_HOME", raising=False)
+        monkeypatch.delenv("TOKENADE_DIR", raising=False)
         config_path = tmp_path / ".tokenade" / "config.json"
         config_path.parent.mkdir(exist_ok=True)
         config_path.write_text(json.dumps({"github_token": "cfg_token"}))
