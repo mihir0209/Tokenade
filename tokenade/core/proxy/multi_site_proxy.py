@@ -200,14 +200,17 @@ class MultiSiteProxy:
 
     async def _handle_master_gui(self, request: web.Request) -> web.Response:
         """Serve the master multi-site GUI."""
+        import html as html_mod
+
+        safe_host = html_mod.escape(str(self.host), quote=True)
         tabs_html = ""
         for i, item in enumerate(self._proxies):
             active = "active" if i == 0 else ""
-            site_name = item["session"].get("site_name", "unknown")
+            site_name = html_mod.escape(str(item["session"].get("site_name", "unknown")), quote=True)
             cookies = len(item["session"].get("cookies", []))
-            port = item["port"]
+            port = int(item["port"])
             tabs_html += f'''
-            <div class="tab {active}" onclick="switchTab({i}, {port})">
+            <div class="tab {active}" data-index="{i}" data-port="{port}">
                 <span class="site-name">{site_name}</span>
                 <span class="cookie-count">{cookies} cookies</span>
             </div>'''
@@ -215,9 +218,9 @@ class MultiSiteProxy:
         iframe_html = ""
         for i, item in enumerate(self._proxies):
             display = "block" if i == 0 else "none"
-            port = item["port"]
+            port = int(item["port"])
             iframe_html += f'''
-            <iframe id="frame{i}" src="http://{self.host}:{port}"
+            <iframe id="frame{i}" src="http://{safe_host}:{port}"
                     style="display:{display};width:100%;height:calc(100vh - 60px);border:none;"
                     frameborder="0"></iframe>'''
 
@@ -255,7 +258,7 @@ class MultiSiteProxy:
     </div>
     {iframe_html}
     <script>
-        function switchTab(index, port) {{
+        function switchTab(index) {{
             document.querySelectorAll('.tab').forEach((t, i) => {{
                 t.classList.toggle('active', i === index);
             }});
@@ -264,6 +267,9 @@ class MultiSiteProxy:
                 if (frame) frame.style.display = (i === index) ? 'block' : 'none';
             }}
         }}
+        document.querySelectorAll('.tab[data-index]').forEach((t) => {{
+            t.addEventListener('click', () => switchTab(Number(t.dataset.index)));
+        }});
     </script>
 </body>
 </html>"""

@@ -8,8 +8,10 @@ Provides a web-based dashboard for:
 - Session management
 """
 
+import html as html_mod
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -17,6 +19,8 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, parse_qs
 
 logger = logging.getLogger(__name__)
+
+_MAX_REQUEST_BODY = 1024 * 1024
 
 
 @dataclass
@@ -58,7 +62,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """Handle GET requests."""
         parsed = urlparse(self.path)
         path = parsed.path
-        params = parse_qs(parsed.query)
 
         if path == "/":
             self._serve_index()
@@ -80,13 +83,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        content_length = int(self.headers.get("Content-Length", 0))
+        try:
+            content_length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            self._send_json({"error": "Invalid Content-Length"}, 400)
+            return
+        if content_length < 0 or content_length > _MAX_REQUEST_BODY:
+            self._send_json({"error": "Invalid request body size"}, 413 if content_length > _MAX_REQUEST_BODY else 400)
+            return
         body = self.rfile.read(content_length) if content_length > 0 else b""
 
         try:
             data = json.loads(body) if body else {}
         except json.JSONDecodeError:
-            data = {}
+            self._send_json({"error": "Invalid JSON body"}, 400)
+            return
+        if not isinstance(data, dict):
+            self._send_json({"error": "JSON object required"}, 400)
+            return
 
         if path == "/api/sessions/refresh":
             self._handle_refresh(data)
@@ -99,12 +113,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _serve_index(self):
         """Serve dashboard index page."""
+        safe_title = html_mod.escape(str(self.dashboard.config.title), quote=True)
+        refresh_interval = int(self.dashboard.config.refresh_interval)
         html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{self.dashboard.config.title}</title>
+    <title>{safe_title}</title>
     <style>
         * {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #eee; }}
@@ -135,7 +151,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 <body>
     <div class="container">
         <div class="header">
-            <h1>{self.dashboard.config.title}</h1>
+            <h1>{safe_title}</h1>
             <p>Real-time session monitoring</p>
         </div>
 
@@ -151,11 +167,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             <div class="session-list" id="session-list">Loading...</div>
         </div>
 
-        <div id="refresh-info">Auto-refresh in <span id="countdown">{self.dashboard.config.refresh_interval}</span>s</div>
+        <div id="refresh-info">Auto-refresh in <span id="countdown">{refresh_interval}</span>s</div>
     </div>
 
     <script>
-        let countdown = {self.dashboard.config.refresh_interval};
+        let countdown = {refresh_interval};
+        const ALLOWED_STATUSES = new Set(['healthy', 'expired', 'unknown']);
 
         async function fetchData() {{
             try {{
@@ -171,19 +188,45 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
 
                 const list = document.getElementById('session-list');
-                if (sessions.length === 0) {{
-                    list.innerHTML = '<p style="color: #888;">No sessions found</p>';
+                list.textContent = '';
+                if (!sessions.length) {{
+                    const empty = document.createElement('p');
+                    empty.style.color = '#888';
+                    empty.textContent = 'No sessions found';
+                    list.appendChild(empty);
                 }} else {{
-                    list.innerHTML = sessions.map(s => `
-                        <div class="session-item">
-                            <span class="name">${{s.name}}</span>
-                            <span class="status status-${{s.status}}">${{s.status}}</span>
-                            <div>
-                                <button class="btn" onclick="validate('${{s.name}}')">Validate</button>
-                                <button class="btn btn-danger" onclick="deleteSession('${{s.name}}')">Delete</button>
-                            </div>
-                        </div>
-                    `).join('');
+                    for (const s of sessions) {{
+                        const item = document.createElement('div');
+                        item.className = 'session-item';
+
+                        const nameEl = document.createElement('span');
+                        nameEl.className = 'name';
+                        nameEl.textContent = String(s.name || '');
+
+                        const rawStatus = String(s.status || 'unknown');
+                        const safeStatus = ALLOWED_STATUSES.has(rawStatus) ? rawStatus : 'unknown';
+                        const statusEl = document.createElement('span');
+                        statusEl.className = `status status-${{safeStatus}}`;
+                        statusEl.textContent = safeStatus;
+
+                        const actions = document.createElement('div');
+                        const btnVal = document.createElement('button');
+                        btnVal.className = 'btn';
+                        btnVal.textContent = 'Validate';
+                        btnVal.addEventListener('click', () => validate(String(s.name || '')));
+
+                        const btnDel = document.createElement('button');
+                        btnDel.className = 'btn btn-danger';
+                        btnDel.textContent = 'Delete';
+                        btnDel.addEventListener('click', () => deleteSession(String(s.name || '')));
+
+                        actions.appendChild(btnVal);
+                        actions.appendChild(btnDel);
+                        item.appendChild(nameEl);
+                        item.appendChild(statusEl);
+                        item.appendChild(actions);
+                        list.appendChild(item);
+                    }}
                 }}
             }} catch (e) {{
                 console.error('Fetch error:', e);
@@ -218,7 +261,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             document.getElementById('countdown').textContent = countdown;
             if (countdown <= 0) {{
                 fetchData();
-                countdown = {self.dashboard.config.refresh_interval};
+                countdown = {refresh_interval};
             }}
         }}, 1000);
 
@@ -270,27 +313,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
         result = self.dashboard.delete_session(name)
         self._send_json(result)
 
-    def _send_json(self, data: Any):
+    def _send_json(self, data: Any, status: int = 200):
         """Send JSON response."""
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        payload = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        self.wfile.write(payload)
 
-    def _send_html(self, html: str):
+    def _send_html(self, html: str, status: int = 200):
         """Send HTML response."""
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        payload = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(html.encode())
+        self.wfile.write(payload)
 
     def _send_404(self):
         """Send 404 response."""
+        payload = json.dumps({"error": "Not found"}).encode("utf-8")
         self.send_response(404)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(json.dumps({"error": "Not found"}).encode())
+        self.wfile.write(payload)
 
     def log_message(self, format, *args):
         """Suppress default logging."""
@@ -322,11 +370,14 @@ class DashboardServer:
         Args:
             block: Whether to block the main thread
         """
-        DashboardHandler.dashboard = self
+        server_self = self
+
+        class _BoundHandler(DashboardHandler):
+            dashboard = server_self
 
         self._server = HTTPServer(
             (self.config.host, self.config.port),
-            DashboardHandler,
+            _BoundHandler,
         )
 
         logger.info(f"Dashboard started at http://{self.config.host}:{self.config.port}")
@@ -338,6 +389,7 @@ class DashboardServer:
         """Stop the dashboard server."""
         if self._server:
             self._server.shutdown()
+            self._server.server_close()
             self._server = None
 
     def get_sessions(self) -> List[Dict]:
@@ -347,6 +399,7 @@ class DashboardServer:
 
     def get_health(self) -> Dict[str, Any]:
         """Get health status."""
+        self._refresh_sessions()
         healthy = sum(1 for s in self._sessions if s.get("status") == "healthy")
         total = len(self._sessions)
 
@@ -359,6 +412,7 @@ class DashboardServer:
 
     def get_stats(self) -> Dict[str, Any]:
         """Get statistics."""
+        self._refresh_sessions()
         return {
             "total": len(self._sessions),
             "healthy": sum(1 for s in self._sessions if s.get("status") == "healthy"),
@@ -389,10 +443,11 @@ class DashboardServer:
 
     def _refresh_sessions(self):
         """Refresh session list from disk."""
-        import os
         from pathlib import Path
+        from tokenade.core.utils.paths import tokenade_home
 
-        sessions_dir = Path("~/.tokenade/sessions").expanduser()
+        configured = os.environ.get("TOKENADE_SESSIONS_DIR")
+        sessions_dir = Path(configured).expanduser() if configured else (tokenade_home() / "sessions")
         if not sessions_dir.exists():
             self._sessions = []
             return

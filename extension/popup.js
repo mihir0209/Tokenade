@@ -269,15 +269,19 @@ document.addEventListener("DOMContentLoaded", async () => {
         } catch (_) {}
       }
 
+      const isInternalUrl = (u) => {
+        if (!u) return true;
+        return /^(chrome|chrome-extension|moz-extension|edge|brave|vivaldi|opera|about|view-source|devtools|resource|chrome-search):/i.test(u);
+      };
       // Query active tab in the focused non-extension window
       const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       let tab = tabs[0];
-      if (!tab || tab.url?.startsWith("chrome-extension://")) {
+      if (!tab || /^(chrome|moz)-extension:\/\//i.test(tab.url || "")) {
         const allTabs = await chrome.tabs.query({ active: true });
-        tab = allTabs.find((t) => !t.url?.startsWith("chrome-extension://")) || tab;
+        tab = allTabs.find((t) => t.url && !/^(chrome|moz)-extension:\/\//i.test(t.url)) || tab;
       }
       currentTab = tab;
-      if (!tab?.url || tab.url.startsWith("chrome://") || tab.url.startsWith("chrome-extension://") || tab.url.startsWith("edge://") || tab.url.startsWith("about:")) {
+      if (isInternalUrl(tab?.url)) {
         activeDomainEl.textContent = "Internal browser page";
         activeSummaryEl.textContent = "Open a website tab to inspect and export sessions";
         siteBadgeEl.textContent = "SYSTEM";
@@ -297,14 +301,34 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // ── Helper: Domain Matching ──────────────────────────────────────────────
 
+  function validateProxyUrl(raw) {
+    const candidate = (raw || "").trim() || "http://127.0.0.1:9222";
+    let parsed;
+    try {
+      parsed = new URL(candidate);
+    } catch (_) {
+      return { ok: false, error: "Invalid proxy URL" };
+    }
+    const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
+    if (parsed.protocol === "https:") {
+      return { ok: true, url: candidate.replace(/\/+$/, "") };
+    }
+    if (parsed.protocol === "http:" && loopbackHosts.has(parsed.hostname)) {
+      return { ok: true, url: candidate.replace(/\/+$/, "") };
+    }
+    return { ok: false, error: "Proxy URL must use https:// or loopback http://" };
+  }
+
   function domainOf(cookie) {
-    const d = cookie.domain || "";
+    const d = (cookie && cookie.domain) || "";
     return d.startsWith(".") ? d.slice(1) : d;
   }
 
   function getRelatedDomains(domain) {
-    const domains = [domain];
-    const parts = domain.split(".");
+    const base = String(domain || "").replace(/^\./, "");
+    if (!base) return [];
+    const domains = [base];
+    const parts = base.split(".");
     for (let i = 0; i < parts.length - 1; i++) {
       domains.push("." + parts.slice(i).join("."));
     }
@@ -313,13 +337,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // ── Extraction Logic ─────────────────────────────────────────────────────
 
-  async function fetchCookies() {
-    if (optAllDomains.checked) {
-      return await chrome.cookies.getAll({});
+  async function fetchCookiesForDomains(domainsInput) {
+    const targetDomains = new Set();
+    for (const d of domainsInput) {
+      for (const rel of getRelatedDomains(d)) targetDomains.add(rel);
     }
-    const domains = getRelatedDomains(currentDomain);
     const all = [];
-    for (const d of domains) {
+    for (const d of targetDomains) {
       const list = await chrome.cookies.getAll({ domain: d });
       all.push(...list);
     }
@@ -330,6 +354,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       seen.add(key);
       return true;
     });
+  }
+
+  async function fetchCookies() {
+    if (optAllDomains.checked) {
+      return await chrome.cookies.getAll({});
+    }
+    return await fetchCookiesForDomains([currentDomain]);
   }
 
   async function fetchMultiOriginStorage(storageType = "localStorage") {
@@ -451,7 +482,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           session: sessionStorageMap,
         },
         metadata: {
-          exported_by: "tokenade-extension-v1.4",
+          exported_by: "tokenade-extension-v1.4.1",
           health_score: health / 100,
           cookie_count: cookies.length,
           storage_origins: Array.from(new Set([...Object.keys(localStorageMap), ...Object.keys(sessionStorageMap)])),
@@ -505,10 +536,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (format === "netscape") {
       const lines = ["# Netscape HTTP Cookie File", "# https://curl.se/docs/http-cookies.html", ""];
       for (const c of session.cookies) {
-        const includeSubdomains = c.domain.startsWith(".") ? "TRUE" : "FALSE";
+        const domain = String(c.domain || "");
+        const includeSubdomains = domain.startsWith(".") ? "TRUE" : "FALSE";
         const isSecure = c.secure ? "TRUE" : "FALSE";
         const expiry = c.expirationDate ? Math.round(c.expirationDate) : 0;
-        lines.push(`${c.domain}\t${includeSubdomains}\t${c.path}\t${isSecure}\t${expiry}\t${c.name}\t${c.value}`);
+        lines.push(`${domain}\t${includeSubdomains}\t${c.path || "/"}\t${isSecure}\t${expiry}\t${c.name || ""}\t${c.value || ""}`);
       }
       return lines.join("\n");
     }
@@ -582,16 +614,21 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   if (btnPopoutWindow) {
     btnPopoutWindow.addEventListener("click", () => {
+      const baseUrl = chrome.runtime.getURL("popup.html");
+      const params = new URLSearchParams();
+      if (currentTab?.id) params.set("tabId", String(currentTab.id));
+      if (currentDomain) params.set("domain", currentDomain);
+      const popoutUrl = params.toString() ? `${baseUrl}?${params.toString()}` : baseUrl;
       if (chrome.windows?.create) {
         chrome.windows.create({
-          url: chrome.runtime.getURL("popup.html"),
+          url: popoutUrl,
           type: "popup",
           width: 620,
           height: 600,
           focused: true,
         });
       } else {
-        chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") });
+        chrome.tabs.create({ url: popoutUrl });
       }
     });
   }
@@ -736,14 +773,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       showStatus(importStatusEl, `Injecting ${cookies.length} cookies into browser...`, "loading");
 
-      // Optional: Clear existing cookies for target domains
-      if (cleanInject && currentDomain) {
-        const existing = await fetchCookies();
+      // Optional: Clear existing cookies strictly for target session domains
+      // (never calls fetchCookies() so optAllDomains cannot wipe the entire browser).
+      if (cleanInject && (currentDomain || cookies.length)) {
+        const targetDomains = new Set();
+        if (currentDomain) targetDomains.add(currentDomain);
+        for (const c of cookies) {
+          const dom = domainOf(c);
+          if (dom) targetDomains.add(dom);
+        }
+        const existing = await fetchCookiesForDomains(targetDomains);
         for (const c of existing) {
           try {
             const protocol = c.secure ? "https:" : "http:";
-            const d = c.domain.startsWith(".") ? c.domain.slice(1) : c.domain;
-            await chrome.cookies.remove({ url: `${protocol}//${d}${c.path}`, name: c.name });
+            const d = domainOf(c);
+            if (!d || !c.name) continue;
+            await chrome.cookies.remove({ url: `${protocol}//${d}${c.path || "/"}`, name: c.name });
           } catch (_) {}
         }
       }
@@ -752,21 +797,23 @@ document.addEventListener("DOMContentLoaded", async () => {
       let injected = 0;
       for (const c of cookies) {
         try {
+          if (!c || !c.name) continue;
           const domain = c.domain || currentDomain;
+          if (!domain) continue;
           const cleanDomain = domain.startsWith(".") ? domain.slice(1) : domain;
           const protocol = c.secure ? "https:" : "http:";
           const url = `${protocol}//${cleanDomain}${c.path || "/"}`;
 
           const cookieDetails = {
             url: url,
-            name: c.name,
-            value: c.value || "",
+            name: String(c.name),
+            value: c.value != null ? String(c.value) : "",
             path: c.path || "/",
             secure: Boolean(c.secure),
             httpOnly: Boolean(c.httpOnly),
           };
 
-          if (c.domain && !c.domain.startsWith("localhost") && !c.domain.startsWith("127.0.0.1")) {
+          if (c.domain && !String(c.domain).startsWith("localhost") && !String(c.domain).startsWith("127.0.0.1")) {
             cookieDetails.domain = c.domain;
           }
           if (c.sameSite) {
@@ -785,7 +832,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           await chrome.cookies.set(cookieDetails);
           injected++;
         } catch (err) {
-          console.warn("Cookie inject fail", c.name, err);
+          console.warn("Cookie inject fail", c && c.name, err);
         }
       }
 
@@ -843,15 +890,22 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function renderInspectTable() {
     const query = (cookieSearchInput.value || "").trim().toLowerCase();
-    const filtered = activeCookiesList.filter(
-      (c) => !query || c.name.toLowerCase().includes(query) || (c.value && c.value.toLowerCase().includes(query))
-    );
+    const filtered = activeCookiesList.filter((c) => {
+      if (!c) return false;
+      const name = String(c.name || "").toLowerCase();
+      const val = String(c.value || "").toLowerCase();
+      return !query || name.includes(query) || val.includes(query);
+    });
 
-    cookieTableBody.innerHTML = "";
+    cookieTableBody.textContent = "";
     if (!filtered.length) {
-      cookieTableBody.innerHTML = `<tr><td colspan="3" style="text-align:center; color:var(--text-muted); padding:12px;">${
-        query ? "No cookies match search query" : "No cookies found for domain"
-      }</td></tr>`;
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 3;
+      td.style.cssText = "text-align:center; color:var(--text-muted); padding:12px;";
+      td.textContent = query ? "No cookies match search query" : "No cookies found for domain";
+      tr.appendChild(td);
+      cookieTableBody.appendChild(tr);
       return;
     }
 
@@ -859,20 +913,26 @@ document.addEventListener("DOMContentLoaded", async () => {
     for (const c of filtered) {
       const tr = document.createElement("tr");
       const isExpired = c.expirationDate && c.expirationDate < now;
+      const rawVal = c.value != null ? String(c.value) : "";
+      const displayVal = rawVal.length > 28 ? rawVal.slice(0, 28) + "…" : rawVal;
 
       const tdName = document.createElement("td");
       tdName.style.fontWeight = "600";
-      tdName.textContent = c.name;
+      tdName.textContent = String(c.name || "");
       if (isExpired) tdName.style.color = "var(--error-text)";
 
       const tdValue = document.createElement("td");
-      tdValue.textContent = c.value.length > 28 ? c.value.slice(0, 28) + "…" : c.value;
+      tdValue.textContent = displayVal;
       tdValue.title = "Click to copy value";
       tdValue.style.cursor = "pointer";
       tdValue.addEventListener("click", async () => {
-        await navigator.clipboard.writeText(c.value);
-        tdValue.textContent = "Copied!";
-        setTimeout(() => (tdValue.textContent = c.value.length > 28 ? c.value.slice(0, 28) + "…" : c.value), 1000);
+        try {
+          await navigator.clipboard.writeText(rawVal);
+          tdValue.textContent = "Copied!";
+        } catch (_) {
+          tdValue.textContent = "Copy failed";
+        }
+        setTimeout(() => (tdValue.textContent = displayVal), 1000);
       });
 
       const tdFlags = document.createElement("td");
@@ -908,18 +968,25 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   btnInspectCopyAll.addEventListener("click", async () => {
     const query = (cookieSearchInput.value || "").trim().toLowerCase();
-    const filtered = activeCookiesList.filter(
-      (c) => !query || c.name.toLowerCase().includes(query) || (c.value && c.value.toLowerCase().includes(query))
-    );
-    await navigator.clipboard.writeText(JSON.stringify(filtered, null, 2));
-    btnInspectCopyAll.textContent = "Copied!";
-    setTimeout(() => (btnInspectCopyAll.textContent = "Copy Filtered"), 1200);
+    const filtered = activeCookiesList.filter((c) => {
+      if (!c) return false;
+      const name = String(c.name || "").toLowerCase();
+      const val = String(c.value || "").toLowerCase();
+      return !query || name.includes(query) || val.includes(query);
+    });
+    const labelSpan = btnInspectCopyAll.querySelector("span") || btnInspectCopyAll;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(filtered, null, 2));
+      labelSpan.textContent = "Copied!";
+    } catch (_) {
+      labelSpan.textContent = "Copy failed";
+    }
+    setTimeout(() => { labelSpan.textContent = "Copy Filtered"; }, 1200);
   });
 
   // ── Vault / Library Operations ──────────────────────────────────────────
 
   async function fetchVaultSessions() {
-    const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
     const setVaultMessage = (msg, colorVar) => {
       vaultSessionsList.textContent = "";
       const box = document.createElement("div");
@@ -927,6 +994,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       box.textContent = msg;
       vaultSessionsList.appendChild(box);
     };
+    const check = validateProxyUrl(settingProxyUrl.value);
+    if (!check.ok) {
+      setVaultMessage(check.error, "--error-text");
+      return;
+    }
+    const proxyUrl = check.url;
     setVaultMessage(`Loading stored sessions from ${proxyUrl}...`, "--text-muted");
     try {
       const resp = await fetch(`${proxyUrl}/api/sessions`, { method: "GET", signal: AbortSignal.timeout(2000) });
@@ -944,15 +1017,19 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function renderVaultList() {
     const query = (vaultSearchInput.value || "").trim().toLowerCase();
-    const filtered = vaultStoredSessions.filter(
-      (s) => !query || s.site_name.toLowerCase().includes(query) || s.name.toLowerCase().includes(query)
-    );
+    const filtered = vaultStoredSessions.filter((s) => {
+      if (!s) return false;
+      const site = String(s.site_name || "").toLowerCase();
+      const name = String(s.name || "").toLowerCase();
+      return !query || site.includes(query) || name.includes(query);
+    });
 
-    vaultSessionsList.innerHTML = "";
+    vaultSessionsList.textContent = "";
     if (!filtered.length) {
-      vaultSessionsList.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding:16px; font-size:11px;">${
-        query ? "No sessions match search query" : "No stored sessions found in ~/.tokenade/sessions/"
-      }</div>`;
+      const empty = document.createElement("div");
+      empty.style.cssText = "text-align:center; color:var(--text-muted); padding:16px; font-size:11px;";
+      empty.textContent = query ? "No sessions match search query" : "No stored sessions found in ~/.tokenade/sessions/";
+      vaultSessionsList.appendChild(empty);
       return;
     }
 
@@ -967,7 +1044,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       const title = document.createElement("div");
       title.className = "site-domain";
-      title.textContent = s.site_name || s.name;
+      title.textContent = String(s.site_name || s.name || "session");
 
       const sub = document.createElement("div");
       sub.className = "site-sub";
@@ -981,8 +1058,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       btnInject.style.marginLeft = "auto";
       btnInject.textContent = "Inject";
       btnInject.addEventListener("click", async () => {
-        const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
-        showStatus(vaultStatusEl, `Loading ${s.name} from proxy...`, "loading");
+        const check = validateProxyUrl(settingProxyUrl.value);
+        if (!check.ok) {
+          showStatus(vaultStatusEl, check.error, "error");
+          return;
+        }
+        const proxyUrl = check.url;
+        showStatus(vaultStatusEl, `Loading ${s.name || "session"} from proxy...`, "loading");
         try {
           const resp = await fetch(`${proxyUrl}/api/session/inject`, {
             method: "POST",
@@ -996,7 +1078,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             document.querySelectorAll(".view-tab").forEach((t) => t.classList.remove("active"));
             document.getElementById("nav-import").classList.add("active");
             document.getElementById("tab-import").classList.add("active");
-            parseAndPreviewSession(JSON.stringify(sessData), s.filename || `${s.name}.tokenade`);
+            parseAndPreviewSession(JSON.stringify(sessData), s.filename || `${s.name || "session"}.tokenade`);
           } else {
             showStatus(vaultStatusEl, "Failed to load session from proxy", "error");
           }
@@ -1019,7 +1101,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       showStatus(vaultStatusEl, "No active session to store", "error");
       return;
     }
-    const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
+    const check = validateProxyUrl(settingProxyUrl.value);
+    if (!check.ok) {
+      showStatus(vaultStatusEl, check.error, "error");
+      return;
+    }
+    const proxyUrl = check.url;
     showStatus(vaultStatusEl, "Packaging and storing session via proxy...", "loading");
     try {
       const resp = await fetch(`${proxyUrl}/api/session/store`, {
@@ -1045,9 +1132,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     healthSiteName.textContent = currentDomain ? `${currentDomain} Diagnostics` : "Session Health";
     const now = Date.now() / 1000;
     const cookies = activeCookiesList || [];
-    const cookieNames = new Set(cookies.map((c) => c.name));
+    const cookieNames = new Set(cookies.filter(Boolean).map((c) => c.name));
 
-    healthCriticalBody.innerHTML = "";
+    healthCriticalBody.textContent = "";
     if (activeMatchedSite && activeMatchedSite.critical?.length) {
       let presentCount = 0;
       for (const name of activeMatchedSite.critical) {
@@ -1057,13 +1144,19 @@ document.addEventListener("DOMContentLoaded", async () => {
         tdName.style.fontWeight = "600";
 
         const tdStatus = document.createElement("td");
+        const tag = document.createElement("span");
         const isPresent = cookieNames.has(name);
         if (isPresent) {
           presentCount++;
-          tdStatus.innerHTML = '<span class="tag sec" style="color:var(--success-text);">PRESENT</span>';
+          tag.className = "tag sec";
+          tag.style.color = "var(--success-text)";
+          tag.textContent = "PRESENT";
         } else {
-          tdStatus.innerHTML = '<span class="tag http" style="color:var(--error-text);">MISSING</span>';
+          tag.className = "tag http";
+          tag.style.color = "var(--error-text)";
+          tag.textContent = "MISSING";
         }
+        tdStatus.appendChild(tag);
 
         tr.appendChild(tdName);
         tr.appendChild(tdStatus);
@@ -1077,8 +1170,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         ? `Authenticated session (${presentCount}/${activeMatchedSite.critical.length} critical cookies present)`
         : `Unauthenticated / Expired (${presentCount}/${activeMatchedSite.critical.length} critical cookies)`;
     } else {
-      healthCriticalBody.innerHTML = '<tr><td colspan="2" style="text-align:center; color:var(--text-muted); padding:10px;">Generic site — heuristics applied</td></tr>';
-      const expired = cookies.filter((c) => c.expirationDate && c.expirationDate < now).length;
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 2;
+      td.style.cssText = "text-align:center; color:var(--text-muted); padding:10px;";
+      td.textContent = "Generic site — heuristics applied";
+      tr.appendChild(td);
+      healthCriticalBody.appendChild(tr);
+      const expired = cookies.filter((c) => c && c.expirationDate && c.expirationDate < now).length;
       const valid = cookies.length - expired;
       const score = cookies.length ? Math.round((valid / cookies.length) * 100) : 0;
       healthGradeBadge.textContent = `${score}%`;
@@ -1086,7 +1185,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     // Partition Map
-    healthOriginsList.innerHTML = "";
+    healthOriginsList.textContent = "";
     const storageOrigins = extractedSession?.metadata?.storage_origins || [];
     if (storageOrigins.length) {
       for (const orig of storageOrigins) {
@@ -1103,12 +1202,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         healthOriginsList.appendChild(div);
       }
     } else {
-      healthOriginsList.innerHTML = `<span style="color:var(--text-muted);">No secondary storage origins</span>`;
+      const span = document.createElement("span");
+      span.style.color = "var(--text-muted)";
+      span.textContent = "No secondary storage origins";
+      healthOriginsList.appendChild(span);
     }
   }
 
   async function checkProxyBridge() {
-    const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
+    const check = validateProxyUrl(settingProxyUrl.value);
+    if (!check.ok) {
+      bridgeStatusDot.className = "status-dot offline";
+      bridgeStatusText.textContent = "Invalid Proxy URL";
+      return;
+    }
+    const proxyUrl = check.url;
     try {
       const resp = await fetch(`${proxyUrl}/api/status`, { method: "GET", signal: AbortSignal.timeout(1500) });
       if (resp.ok) {
@@ -1123,7 +1231,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   btnSendToProxy.addEventListener("click", async () => {
     if (!extractedSession) return;
-    const proxyUrl = settingProxyUrl.value.trim() || "http://127.0.0.1:9222";
+    const check = validateProxyUrl(settingProxyUrl.value);
+    if (!check.ok) {
+      showStatus(settingsStatusEl, check.error, "error");
+      return;
+    }
+    const proxyUrl = check.url;
     showStatus(settingsStatusEl, `Sending session to ${proxyUrl}...`, "loading");
     try {
       const resp = await fetch(`${proxyUrl}/api/session/store`, {

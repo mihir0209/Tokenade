@@ -12,6 +12,7 @@ Provides a web-based dashboard for:
 """
 
 import hashlib
+import html as html_mod
 import json
 import logging
 import os
@@ -41,6 +42,7 @@ class DashboardConfig:
     ssl_certfile: Optional[str] = None
     ssl_keyfile: Optional[str] = None
     session_secret: str = ""
+    sessions_dir: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'DashboardConfig':
@@ -56,6 +58,7 @@ class DashboardConfig:
             ssl_certfile=data.get("ssl_certfile"),
             ssl_keyfile=data.get("ssl_keyfile"),
             session_secret=data.get("session_secret", ""),
+            sessions_dir=data.get("sessions_dir"),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -117,7 +120,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             data = json.loads(body) if body else {}
         except json.JSONDecodeError:
-            data = {}
+            self._send_json({"error": "Invalid JSON body"}, 400)
+            return
+        if not isinstance(data, dict):
+            self._send_json({"error": "JSON object required"}, 400)
+            return
 
         if path == "/api/auth/login":
             self._handle_login(data)
@@ -151,6 +158,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """Handle login request."""
         import hmac
 
+        now = time.time()
+        expired = [k for k, v in self.dashboard._auth_tokens.items() if now > v.get("expires_at", 0)]
+        for k in expired:
+            del self.dashboard._auth_tokens[k]
+
         username = str(data.get("username", ""))
         password = str(data.get("password", ""))
         expected_pw = self.dashboard.config.password or ""
@@ -160,15 +172,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             and hmac.compare_digest(username, self.dashboard.config.username)
             and hmac.compare_digest(password, expected_pw)
         ):
-
             token = secrets.token_urlsafe(32)
             self.dashboard._auth_tokens[token] = {
                 "username": username,
-                "created_at": time.time(),
-                "expires_at": time.time() + 3600,
+                "created_at": now,
+                "expires_at": now + 3600,
             }
-
-            self._send_json({"success": True, "token": token})
+            cookie = f"tokenade_token={token}; Path=/; HttpOnly; SameSite=Strict"
+            if self.dashboard.config.ssl_certfile:
+                cookie += "; Secure"
+            self._send_json({"success": True, "token": token}, extra_headers={"Set-Cookie": cookie})
         else:
             self._send_json({"success": False, "error": "Invalid credentials"}, 401)
 
@@ -177,7 +190,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         token = self._get_auth_token()
         if token and token in self.dashboard._auth_tokens:
             del self.dashboard._auth_tokens[token]
-        self._send_json({"success": True})
+        cookie = "tokenade_token=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+        if self.dashboard and self.dashboard.config.ssl_certfile:
+            cookie += "; Secure"
+        self._send_json({"success": True}, extra_headers={"Set-Cookie": cookie})
 
     def _check_auth(self) -> bool:
         """Check if request is authenticated."""
@@ -275,22 +291,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
         result = self.dashboard.delete_session(name)
         self._send_json(result)
 
-    def _send_json(self, data: Any, status: int = 200):
+    def _send_json(self, data: Any, status: int = 200, extra_headers: Optional[Dict[str, str]] = None):
         """Send JSON response."""
-        response = json.dumps(data, indent=2)
+        payload = json.dumps(data, indent=2).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", len(response))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(response.encode())
+        self.wfile.write(payload)
 
     def _send_html(self, html: str, status: int = 200):
         """Send HTML response."""
+        payload = html.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html")
-        self.send_header("Content-Length", len(html))
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(html.encode())
+        self.wfile.write(payload)
 
     def _send_redirect(self, url: str):
         """Send redirect response."""
@@ -316,13 +336,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _get_dashboard_html(self) -> str:
         """Get dashboard HTML."""
         config = self.dashboard.config
+        safe_title = html_mod.escape(str(config.title), quote=True)
+        refresh_interval = int(config.refresh_interval)
         return f"""<!DOCTYPE html>
 <html>
 <head>
-    <title>{config.title}</title>
+    <title>{safe_title}</title>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="refresh" content="{config.refresh_interval}">
+    <meta http-equiv="refresh" content="{refresh_interval}">
     <style>
         body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }}
         .container {{ max-width: 1200px; margin: 0 auto; }}
@@ -348,7 +370,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 <body>
     <div class="container">
         <div class="header">
-            <h1>{config.title}</h1>
+            <h1>{safe_title}</h1>
             <button class="btn btn-primary logout" onclick="logout()">Logout</button>
         </div>
 
@@ -391,21 +413,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
             const response = await fetch('/api/sessions');
             const sessions = await response.json();
             const list = document.getElementById('sessions-list');
+            list.textContent = '';
 
-            if (sessions.length === 0) {{
-                list.innerHTML = '<p>No sessions found</p>';
+            if (!sessions.length) {{
+                const empty = document.createElement('p');
+                empty.textContent = 'No sessions found';
+                list.appendChild(empty);
                 return;
             }}
 
-            list.innerHTML = sessions.map(s => `
-                <div class="session">
-                    <div class="session-name">${{s.name}}</div>
-                    <div class="session-meta">
-                        Size: ${{(s.size / 1024).toFixed(1)}} KB |
-                        Modified: ${{new Date(s.modified * 1000).toLocaleString()}}
-                    </div>
-                </div>
-            `).join('');
+            for (const s of sessions) {{
+                const row = document.createElement('div');
+                row.className = 'session';
+                const name = document.createElement('div');
+                name.className = 'session-name';
+                name.textContent = String(s.name || '');
+                const meta = document.createElement('div');
+                meta.className = 'session-meta';
+                meta.textContent = `Size: ${{(s.size / 1024).toFixed(1)}} KB | Modified: ${{new Date(s.modified * 1000).toLocaleString()}}`;
+                row.appendChild(name);
+                row.appendChild(meta);
+                list.appendChild(row);
+            }}
         }}
 
         async function logout() {{
@@ -422,10 +451,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _get_login_html(self) -> str:
         """Get login page HTML."""
         config = self.dashboard.config
+        safe_title = html_mod.escape(str(config.title), quote=True)
         return f"""<!DOCTYPE html>
 <html>
 <head>
-    <title>Login - {config.title}</title>
+    <title>Login - {safe_title}</title>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
@@ -471,7 +501,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             const data = await response.json();
             if (data.success) {{
-                document.cookie = `tokenade_token=${{data.token}}; path=/`;
                 window.location.href = '/';
             }} else {{
                 document.getElementById('error').style.display = 'block';
@@ -510,11 +539,14 @@ class DashboardServer:
         Args:
             block: Whether to block the main thread
         """
-        DashboardHandler.dashboard = self
+        server_self = self
+
+        class _BoundHandler(DashboardHandler):
+            dashboard = server_self
 
         self._server = HTTPServer(
             (self.config.host, self.config.port),
-            DashboardHandler,
+            _BoundHandler,
         )
 
         if self.config.ssl_certfile and self.config.ssl_keyfile:
@@ -542,6 +574,7 @@ class DashboardServer:
 
     def get_health(self) -> Dict[str, Any]:
         """Get health status."""
+        self._refresh_sessions()
         healthy = sum(1 for s in self._sessions if s.get("status") == "healthy")
         total = len(self._sessions)
 
@@ -554,6 +587,7 @@ class DashboardServer:
 
     def get_stats(self) -> Dict[str, Any]:
         """Get statistics."""
+        self._refresh_sessions()
         return {
             "total": len(self._sessions),
             "healthy": sum(1 for s in self._sessions if s.get("status") == "healthy"),
@@ -585,8 +619,10 @@ class DashboardServer:
     def _refresh_sessions(self):
         """Refresh session list from disk."""
         from pathlib import Path
+        from tokenade.core.utils.paths import tokenade_home
 
-        sessions_dir = Path("~/.tokenade/sessions").expanduser()
+        configured = self.config.sessions_dir or os.environ.get("TOKENADE_SESSIONS_DIR")
+        sessions_dir = Path(configured).expanduser() if configured else (tokenade_home() / "sessions")
         if not sessions_dir.exists():
             self._sessions = []
             return
