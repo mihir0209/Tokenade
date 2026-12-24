@@ -11,12 +11,13 @@ permissions:
 
 env:
   PYTHON_DEFAULT: "3.12"
+  MYPY_MAX_ERRORS: "643"
 
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -26,36 +27,76 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
 
-      - name: Install flake8
-        run: pip install flake8
+      - name: Cache pip packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-lint-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-lint-${{ env.PYTHON_DEFAULT }}-
+
+      - name: Install lint tools
+        run: pip install flake8 mypy
 
       - name: Run flake8
         run: |
           flake8 tokenade --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F401,E401
           flake8 tests --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F401,E401,E704
 
+      - name: Run mypy baseline gate
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          max_errors = int(os.environ["MYPY_MAX_ERRORS"])
+          res = subprocess.run(
+              ["mypy", "tokenade", "--ignore-missing-imports", "--no-error-summary"],
+              capture_output=True, text=True,
+          )
+          errors = [line for line in (res.stdout + res.stderr).splitlines() if ": error:" in line]
+          count = len(errors)
+          print(f"mypy errors: {count} (baseline ceiling: {max_errors})")
+          if count > max_errors:
+              print("\n".join(errors[:50]))
+              sys.exit(1)
+          if count < max_errors:
+              print(f"Good news! Consider lowering MYPY_MAX_ERRORS to {count}.")
+          PY
+
   test:
-    name: Test (Python 3.12, ubuntu-latest)
+    name: Test (Python ${{ matrix.python-version }}, ubuntu-latest)
     runs-on: ubuntu-latest
     needs: lint
-    timeout-minutes: 10
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Set up Python ${{ env.PYTHON_DEFAULT }}
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v6
         with:
-          python-version: ${{ env.PYTHON_DEFAULT }}
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Cache pip packages
         uses: actions/cache@v5
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
+          key: ${{ runner.os }}-pip-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-
+            ${{ runner.os }}-pip-${{ matrix.python-version }}-
+
+      - name: Install system deps for native wheels (Linux)
+        if: matrix.python-version == '3.13'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libleveldb-dev
 
       - name: Install dependencies
         run: pip install -e ".[dev]"
@@ -67,20 +108,21 @@ jobs:
         run: >-
           python -m pytest
           tokenade/tests tests
-          -W ignore -q --tb=short --timeout=60
+          -q --tb=short --timeout=60
           -m "not slow and not network"
           -n 4
-          --junitxml=test-results-${{ env.PYTHON_DEFAULT }}-ubuntu-latest.xml
+          --junitxml=test-results-${{ matrix.python-version }}-ubuntu-latest.xml
 
       - name: Run real multi-site proxy witness (Linux)
+        if: matrix.python-version == '3.12'
         run: python scripts/witness_multi_site_proxy.py
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: test-results-${{ env.PYTHON_DEFAULT }}-ubuntu-latest
-          path: test-results-${{ env.PYTHON_DEFAULT }}-ubuntu-latest.xml
+          name: test-results-${{ matrix.python-version }}-ubuntu-latest
+          path: test-results-${{ matrix.python-version }}-ubuntu-latest.xml
           retention-days: 30
 
   test-macos:
@@ -98,6 +140,11 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Cache pip packages
         uses: actions/cache@v5
@@ -117,7 +164,7 @@ jobs:
         run: >-
           python -m pytest
           tokenade/tests tests
-          -W ignore -q --tb=short --timeout=60
+          -q --tb=short --timeout=60
           -m "not slow and not network"
           -n 4
           --junitxml=test-results-${{ env.PYTHON_DEFAULT }}-macos-latest.xml
@@ -147,6 +194,14 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
+
+      - name: Cache pip packages
+        uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-
 
       - name: Install dependencies
         run: pip install -e ".[dev]"
@@ -179,7 +234,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: lint
-    continue-on-error: true
 
     steps:
       - name: Checkout code
@@ -189,6 +243,14 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
+
+      - name: Cache pip packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-sec-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-sec-${{ env.PYTHON_DEFAULT }}-
 
       - name: Install package and pip-audit
         run: |
@@ -212,6 +274,14 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
+
+      - name: Cache pip packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-build-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-build-${{ env.PYTHON_DEFAULT }}-
 
       - name: Install build tools
         run: pip install build
