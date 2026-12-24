@@ -98,6 +98,7 @@ def run_tokenade(
         log_path = (
             _bg_log_dir() / f"{int(time.time())}_{args[0] if args else 'cmd'}.log"
         )
+        log_f = None
         try:
             # Explicit UTF-8: the Windows locale default (cp1252) cannot
             # encode CLI output containing unicode (paths, checkmarks).
@@ -143,6 +144,12 @@ def run_tokenade(
             )
         except Exception as e:
             return CliResult(argv=argv, returncode=1, error=str(e))
+        finally:
+            if log_f is not None:
+                try:
+                    log_f.close()
+                except Exception:
+                    pass
 
     try:
         completed = subprocess.run(

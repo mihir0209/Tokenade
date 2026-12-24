@@ -503,10 +503,22 @@ class SystemBrowserLauncher:
                     logger.debug("Xvfb not installed, using browser headless mode")
 
         # Create profile directory
+        owns_profile = profile_dir is None
+        started_xvfb_here = self._xvfb is not None and not self._active_browsers
         if profile_dir is None:
             profile_dir = tempfile.mkdtemp(prefix=f"tokenade_{browser}_")
         else:
             os.makedirs(profile_dir, exist_ok=True)
+
+        def _cleanup_failed_launch() -> None:
+            if owns_profile and profile_dir:
+                shutil.rmtree(profile_dir, ignore_errors=True)
+            if started_xvfb_here and self._xvfb and not self._active_browsers:
+                try:
+                    self._xvfb.stop()
+                except Exception:
+                    pass
+                self._xvfb = None
 
         # Check if port is already in use
         if self._is_port_in_use(port):
@@ -516,6 +528,7 @@ class SystemBrowserLauncher:
                     port = try_port
                     break
             else:
+                _cleanup_failed_launch()
                 raise RuntimeError(f"No available port near {port}")
 
         # Build launch arguments
@@ -539,11 +552,13 @@ class SystemBrowserLauncher:
                 args,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                preexec_fn=os.setsid if platform.system() != "Windows" else None,
+                start_new_session=(platform.system() != "Windows"),
             )
         except FileNotFoundError as e:
+            _cleanup_failed_launch()
             raise RuntimeError(f"Failed to launch {browser}: {e}")
         except PermissionError as e:
+            _cleanup_failed_launch()
             raise RuntimeError(f"Permission denied launching {browser}: {e}")
 
         # Create BrowserProcess
@@ -557,7 +572,8 @@ class SystemBrowserLauncher:
 
         # Wait for CDP to be ready
         if not browser_proc.wait_for_cdp(timeout=timeout):
-            process.terminate()
+            browser_proc.close()
+            _cleanup_failed_launch()
             raise RuntimeError(
                 f"Browser {browser} launched but CDP not ready after {timeout}s.\n"
                 "The browser may have crashed or CDP is not enabled."

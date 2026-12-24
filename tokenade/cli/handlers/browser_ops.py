@@ -398,6 +398,7 @@ def cmd_launch(args):
                 port=cdp_port,
                 profile_dir=profile_dir or "(cloak)",
                 browser_name="cloak",
+                owns_process_group=(platform.system() != "Windows"),
             )
         else:
             # --- System browser path (explicit override) ---
@@ -1260,6 +1261,7 @@ def cmd_refresh_browser(args):
                 port=port,
                 profile_dir=profile_dir,
                 browser_name="cloak",
+                owns_process_group=(platform.system() != "Windows"),
             )
         else:
             # Don't refuse refresh just because a desktop browser is open
@@ -1284,8 +1286,8 @@ def cmd_refresh_browser(args):
             f"http://127.0.0.1:{port}/json/new?about:blank",
             method="PUT",
         )
-        _resp = _urllib_req.urlopen(_req, timeout=10)
-        _tab_info = json.loads(_resp.read().decode())
+        with _urllib_req.urlopen(_req, timeout=10) as _resp:
+            _tab_info = json.loads(_resp.read().decode())
         _tab_ws_url = _tab_info.get("webSocketDebuggerUrl")
         if not _tab_ws_url:
             print("[ERROR] Failed to create tab")

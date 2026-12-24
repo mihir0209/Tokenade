@@ -220,7 +220,7 @@ class SessionDaemon:
                 time.sleep(0.5)
             else:
                 logger.warning("Daemon did not stop gracefully, sending SIGKILL")
-                os.kill(int(pid), signal.SIGKILL)
+                os.kill(int(pid), getattr(signal, "SIGKILL", signal.SIGTERM))
             DAEMON_PID_FILE.unlink(missing_ok=True)
             return True
         except ProcessLookupError:
@@ -451,7 +451,7 @@ class SessionDaemon:
                         error="No cookies extracted after refresh",
                     )
             finally:
-                browser_proc.close()
+                launcher.close_all()
                 self.state = DaemonState.RUNNING
 
         except Exception as e:
@@ -470,8 +470,9 @@ class SessionDaemon:
         # Import the refresh logic from management.py
         from tokenade.cli.management import _refresh_session_cookies
         cookies = session.get("cookies", [])
+        port = getattr(browser_proc, "port", 9222) or 9222
         return _refresh_session_cookies(
-            browser_proc, 9222, cookies, target_url,
+            browser_proc, port, cookies, target_url,
             self.config.refresh_wait_seconds
         )
 
@@ -515,6 +516,9 @@ class SessionDaemon:
 
     def _daemonize(self) -> bool:
         """Fork to background (Unix double-fork)."""
+        if not hasattr(os, "fork") or not hasattr(os, "setsid"):
+            logger.warning("Background daemonization is not supported on this platform; run in foreground.")
+            return False
         try:
             # First fork
             pid = os.fork()
@@ -549,8 +553,10 @@ class SessionDaemon:
     def _setup_signal_handlers(self):
         """Register signal handlers."""
         self._original_handlers[signal.SIGTERM] = signal.getsignal(signal.SIGTERM)
-        self._original_handlers[signal.SIGHUP] = signal.getsignal(signal.SIGHUP)
         self._original_handlers[signal.SIGINT] = signal.getsignal(signal.SIGINT)
+        has_sighup = hasattr(signal, "SIGHUP")
+        if has_sighup:
+            self._original_handlers[signal.SIGHUP] = signal.getsignal(signal.SIGHUP)
 
         def handle_stop(signum, _frame):
             logger.info(f"Received signal {signum}, stopping...")
@@ -563,7 +569,8 @@ class SessionDaemon:
 
         signal.signal(signal.SIGTERM, handle_stop)
         signal.signal(signal.SIGINT, handle_stop)
-        signal.signal(signal.SIGHUP, handle_reload)
+        if has_sighup:
+            signal.signal(signal.SIGHUP, handle_reload)
 
     def _reload_config(self):
         """Reload configuration from disk."""
@@ -595,8 +602,8 @@ class SessionDaemon:
     def _save_history(self):
         """Save refresh history to disk."""
         # Keep last 1000 entries
-        history = self._history[-1000:]
-        data = [asdict(r) for r in history]
+        self._history = self._history[-1000:]
+        data = [asdict(r) for r in self._history]
         DAEMON_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
         DAEMON_HISTORY_FILE.write_text(json.dumps(data, indent=2))
 
@@ -655,7 +662,8 @@ class SessionDaemon:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            urllib.request.urlopen(req, timeout=10)
+            with urllib.request.urlopen(req, timeout=10):
+                pass
             logger.debug(f"Webhook sent for {result.site_name}")
 
         except Exception as e:
@@ -682,5 +690,7 @@ class SessionDaemon:
         try:
             os.kill(pid, 0)
             return True
-        except (ProcessLookupError, ValueError, PermissionError):
+        except PermissionError:
+            return True
+        except (ProcessLookupError, ValueError):
             return False

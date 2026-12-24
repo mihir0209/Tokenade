@@ -589,7 +589,7 @@ class TestGetSession:
 class TestForwardProxyStart:
     def test_start_initializes_jar_and_fingerprint(self):
         proxy = ForwardProxy(_make_session(), port=19999)
-        with patch("asyncio.get_event_loop") as mock_get_loop:
+        with patch("asyncio.get_running_loop") as mock_get_loop:
             mock_loop = AsyncMock()
             mock_server = MagicMock()
             mock_server.wait_closed = AsyncMock()
@@ -614,7 +614,7 @@ class TestForwardProxyStart:
         mock_session.closed = False
         proxy._http_session = mock_session
 
-        with patch("asyncio.get_event_loop") as mock_get_loop:
+        with patch("asyncio.get_running_loop") as mock_get_loop:
             mock_loop = AsyncMock()
             mock_server = MagicMock()
             mock_server.wait_closed = AsyncMock()
@@ -633,7 +633,7 @@ class TestForwardProxyStart:
     def test_start_closes_server_on_exit(self):
         proxy = ForwardProxy(_make_session(), port=19997)
 
-        with patch("asyncio.get_event_loop") as mock_get_loop:
+        with patch("asyncio.get_running_loop") as mock_get_loop:
             mock_loop = AsyncMock()
             mock_server = MagicMock()
             mock_server.wait_closed = AsyncMock()
@@ -652,7 +652,7 @@ class TestForwardProxyStart:
     def test_start_keyboard_interrupt_exits_cleanly(self):
         proxy = ForwardProxy(_make_session(), port=19996)
 
-        with patch("asyncio.get_event_loop") as mock_get_loop:
+        with patch("asyncio.get_running_loop") as mock_get_loop:
             mock_loop = AsyncMock()
             mock_server = MagicMock()
             mock_server.wait_closed = AsyncMock()
@@ -672,7 +672,7 @@ class TestForwardProxyStart:
         proxy = ForwardProxy(_make_session(), port=19995)
         proxy._http_session = None
 
-        with patch("asyncio.get_event_loop") as mock_get_loop:
+        with patch("asyncio.get_running_loop") as mock_get_loop:
             mock_loop = AsyncMock()
             mock_server = MagicMock()
             mock_server.wait_closed = AsyncMock()

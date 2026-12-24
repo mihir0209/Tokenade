@@ -97,11 +97,13 @@ class LocalStorageExtractor:
                         conn.close()
                     except Exception:
                         pass
-                if os.path.exists(temp_db):
-                    try:
-                        os.remove(temp_db)
-                    except OSError:
-                        pass
+                for suffix in ("", "-wal", "-shm"):
+                    candidate = temp_db + suffix
+                    if os.path.exists(candidate):
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
 
         logger.info(f"Extracted {len(local_storage)} localStorage entries from Firefox")
         return local_storage

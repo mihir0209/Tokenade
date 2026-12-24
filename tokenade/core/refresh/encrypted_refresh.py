@@ -246,14 +246,14 @@ class EncryptedRefreshPipeline:
         import tempfile
         import os
 
-        # Create temp file to use SessionOAuthManager
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".tokenade", delete=False
-        ) as tmp:
-            json.dump(session, tmp)
-            tmp_path = tmp.name
-
+        tmp_path = None
         try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".tokenade", delete=False
+            ) as tmp:
+                tmp_path = tmp.name
+                json.dump(session, tmp)
+
             manager = SessionOAuthManager(tmp_path)
             result = manager.refresh()
 
@@ -263,7 +263,8 @@ class EncryptedRefreshPipeline:
                     return json.load(f)
             return None
         finally:
-            os.unlink(tmp_path)
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
 
     def _refresh_cookie(
         self,
@@ -276,14 +277,14 @@ class EncryptedRefreshPipeline:
         import tempfile
         import os
 
-        # Create temp file
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".tokenade", delete=False
-        ) as tmp:
-            json.dump(session, tmp)
-            tmp_path = tmp.name
-
+        tmp_path = None
         try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".tokenade", delete=False
+            ) as tmp:
+                tmp_path = tmp.name
+                json.dump(session, tmp)
+
             refresher = SessionRefresher()
             result = refresher.refresh(
                 session_file=tmp_path,

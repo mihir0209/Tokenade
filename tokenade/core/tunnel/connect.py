@@ -117,6 +117,9 @@ class TunnelSession:
 
     def close(self) -> None:
         """Tear down circuit and thread (idempotent)."""
+        import atexit
+
+        atexit.unregister(self.close)
         try:
             if self._loop is not None and self._circuit is not None:
                 fut = asyncio.run_coroutine_threadsafe(self._circuit.close(), self._loop)

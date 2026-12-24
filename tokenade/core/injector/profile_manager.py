@@ -89,26 +89,32 @@ class ProfileManager:
             # Work on copy
             temp_fd, temp_db = tempfile.mkstemp(suffix='.db')
             os.close(temp_fd)
-            shutil.copy2(db_path, temp_db)
+            try:
+                shutil.copy2(db_path, temp_db)
 
-            # Copy WAL and SHM files
-            for suffix in ['-wal', '-shm']:
-                src = db_path + suffix
-                if os.path.exists(src):
-                    shutil.copy2(src, temp_db + suffix)
+                # Copy WAL and SHM files
+                for suffix in ['-wal', '-shm']:
+                    src = db_path + suffix
+                    if os.path.exists(src):
+                        shutil.copy2(src, temp_db + suffix)
 
-            # Inject cookies
-            injected = self._inject_into_database(temp_db, cookies, browser)
+                # Inject cookies
+                injected = self._inject_into_database(temp_db, cookies, browser)
 
-            # Copy back
-            shutil.copy2(temp_db, db_path)
-            for suffix in ['-wal', '-shm']:
-                src = temp_db + suffix
-                if os.path.exists(src):
-                    shutil.copy2(src, db_path + suffix)
-
-            # Cleanup temp file
-            os.unlink(temp_db)
+                # Copy back
+                shutil.copy2(temp_db, db_path)
+                for suffix in ['-wal', '-shm']:
+                    src = temp_db + suffix
+                    if os.path.exists(src):
+                        shutil.copy2(src, db_path + suffix)
+            finally:
+                for suffix in ('', '-wal', '-shm'):
+                    candidate = temp_db + suffix
+                    if os.path.exists(candidate):
+                        try:
+                            os.unlink(candidate)
+                        except OSError:
+                            pass
 
             # Verify if requested
             if verify:
@@ -194,110 +200,112 @@ class ProfileManager:
 
     def _inject_chromium(self, db_path: str, cookies: List[Dict]) -> int:
         """Inject cookies into Chromium-based browser database."""
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        from contextlib import closing
 
-        now_chrome = int((time.time() + self.CHROME_EPOCH_OFFSET) * 1000000)
+        with closing(sqlite3.connect(db_path)) as conn:
+            cursor = conn.cursor()
 
-        injected = 0
-        for cookie in cookies:
-            try:
-                host = cookie.get('domain', '')
-                name = cookie.get('name', '')
-                value = cookie.get('value', '')
-                path = cookie.get('path', '/')
-                secure = 1 if cookie.get('secure') else 0
-                httponly = 1 if cookie.get('httpOnly') else 0
+            now_chrome = int((time.time() + self.CHROME_EPOCH_OFFSET) * 1000000)
 
-                # Map sameSite
-                samesite_map = {'None': 0, 'Lax': 1, 'Strict': 2}
-                samesite = samesite_map.get(cookie.get('sameSite', 'Lax'), 1)
-                source_scheme = 2 if secure else 1
-                source_port = 443 if secure else 80
+            injected = 0
+            for cookie in cookies:
+                try:
+                    host = cookie.get('domain', '')
+                    name = cookie.get('name', '')
+                    value = cookie.get('value', '')
+                    path = cookie.get('path', '/')
+                    secure = 1 if cookie.get('secure') else 0
+                    httponly = 1 if cookie.get('httpOnly') else 0
 
-                # Handle expiry
-                expires = cookie.get('expires', 0)
-                if expires and int(expires) > 0:
-                    expires_int = int(expires)
-                    # Convert milliseconds to seconds if needed
-                    if expires_int > 1262304000000:
-                        expires_int = expires_int // 1000
-                    expires_utc = int((expires_int + self.CHROME_EPOCH_OFFSET) * 1000000)
-                    has_expires = 1
-                    is_persistent = 1
-                else:
-                    expires_utc = 0
-                    has_expires = 0
-                    is_persistent = 0
+                    # Map sameSite
+                    samesite_map = {'None': 0, 'Lax': 1, 'Strict': 2}
+                    samesite = samesite_map.get(cookie.get('sameSite', 'Lax'), 1)
+                    source_scheme = 2 if secure else 1
+                    source_port = 443 if secure else 80
 
-                # Insert cookie
-                cursor.execute('''
-                    INSERT OR REPLACE INTO cookies
-                    (creation_utc, host_key, top_frame_site_key, name, value, encrypted_value,
-                     path, expires_utc, is_secure, is_httponly, last_access_utc, has_expires,
-                     is_persistent, priority, samesite, source_scheme, source_port,
-                     last_update_utc, source_type, has_cross_site_ancestor)
-                    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0, 0)
-                ''', (now_chrome, host, name, value, b'', path, expires_utc, secure, httponly,
-                      now_chrome, has_expires, is_persistent, samesite, source_scheme, source_port,
-                      now_chrome))
-                injected += 1
-            except Exception as e:
-                logger.warning(f"Failed to inject cookie {name}: {e}")
+                    # Handle expiry
+                    expires = cookie.get('expires', 0)
+                    if expires and int(expires) > 0:
+                        expires_int = int(expires)
+                        # Convert milliseconds to seconds if needed
+                        if expires_int > 1262304000000:
+                            expires_int = expires_int // 1000
+                        expires_utc = int((expires_int + self.CHROME_EPOCH_OFFSET) * 1000000)
+                        has_expires = 1
+                        is_persistent = 1
+                    else:
+                        expires_utc = 0
+                        has_expires = 0
+                        is_persistent = 0
 
-        conn.commit()
-        conn.close()
+                    # Insert cookie
+                    cursor.execute('''
+                        INSERT OR REPLACE INTO cookies
+                        (creation_utc, host_key, top_frame_site_key, name, value, encrypted_value,
+                         path, expires_utc, is_secure, is_httponly, last_access_utc, has_expires,
+                         is_persistent, priority, samesite, source_scheme, source_port,
+                         last_update_utc, source_type, has_cross_site_ancestor)
+                        VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 0, 0)
+                    ''', (now_chrome, host, name, value, b'', path, expires_utc, secure, httponly,
+                          now_chrome, has_expires, is_persistent, samesite, source_scheme, source_port,
+                          now_chrome))
+                    injected += 1
+                except Exception as e:
+                    logger.warning(f"Failed to inject cookie {name}: {e}")
 
+            conn.commit()
+            conn.close()
         return injected
 
     def _inject_firefox(self, db_path: str, cookies: List[Dict]) -> int:
         """Inject cookies into Firefox database."""
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        from contextlib import closing
 
-        now = int(time.time() * 1000000)  # microseconds
+        with closing(sqlite3.connect(db_path)) as conn:
+            cursor = conn.cursor()
 
-        injected = 0
-        for cookie in cookies:
-            try:
-                host = cookie.get('domain', '')
-                name = cookie.get('name', '')
-                value = cookie.get('value', '')
-                path = cookie.get('path', '/')
-                secure = 1 if cookie.get('secure') else 0
-                httponly = 1 if cookie.get('httpOnly') else 0
+            now = int(time.time() * 1000000)  # microseconds
 
-                # Handle expiry
-                expires = cookie.get('expires', 0)
-                if expires and int(expires) > 0:
-                    expires_int = int(expires)
-                    # Convert to microseconds
-                    if expires_int < 1262304000000:
-                        expires_int = expires_int * 1000000
+            injected = 0
+            for cookie in cookies:
+                try:
+                    host = cookie.get('domain', '')
+                    name = cookie.get('name', '')
+                    value = cookie.get('value', '')
+                    path = cookie.get('path', '/')
+                    secure = 1 if cookie.get('secure') else 0
+                    httponly = 1 if cookie.get('httpOnly') else 0
+
+                    # Handle expiry
+                    expires = cookie.get('expires', 0)
+                    if expires and int(expires) > 0:
+                        expires_int = int(expires)
+                        # Convert to microseconds
+                        if expires_int < 1262304000000:
+                            expires_int = expires_int * 1000000
+                        else:
+                            expires_int = expires_int * 1000
                     else:
-                        expires_int = expires_int * 1000
-                else:
-                    expires_int = 0
+                        expires_int = 0
 
-                # Map sameSite
-                samesite_map = {'None': 0, 'Lax': 1, 'Strict': 2}
-                samesite = samesite_map.get(cookie.get('sameSite', 'Lax'), -1)
+                    # Map sameSite
+                    samesite_map = {'None': 0, 'Lax': 1, 'Strict': 2}
+                    samesite = samesite_map.get(cookie.get('sameSite', 'Lax'), -1)
 
-                # Insert cookie
-                cursor.execute('''
-                    INSERT OR REPLACE INTO moz_cookies
-                    (baseDomain, name, value, host, path, expiry, lastAccessed,
-                     creationTime, isSecure, isHttpOnly, sameSite, schemeMap)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                ''', (host.lstrip('.'), name, value, host, path, expires_int, now,
-                      now, secure, httponly, samesite))
-                injected += 1
-            except Exception as e:
-                logger.warning(f"Failed to inject cookie {name}: {e}")
+                    # Insert cookie
+                    cursor.execute('''
+                        INSERT OR REPLACE INTO moz_cookies
+                        (baseDomain, name, value, host, path, expiry, lastAccessed,
+                         creationTime, isSecure, isHttpOnly, sameSite, schemeMap)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    ''', (host.lstrip('.'), name, value, host, path, expires_int, now,
+                          now, secure, httponly, samesite))
+                    injected += 1
+                except Exception as e:
+                    logger.warning(f"Failed to inject cookie {name}: {e}")
 
-        conn.commit()
-        conn.close()
-
+            conn.commit()
+            conn.close()
         return injected
 
     def _count_cookies(self, db_path: str, browser: str) -> int:

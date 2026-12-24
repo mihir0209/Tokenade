@@ -138,6 +138,8 @@ class GatewayControlPlane:
             self._load_state()
 
         # Auto-rotation + health timers (must live on the instance, not inside webhook send)
+        self._closed = False
+        self._timer_lock = threading.Lock()
         self._auto_rotate_timer: Optional[threading.Timer] = None
         self._auto_rotate_interval = routing_config.switch_interval_seconds
         if self._auto_rotate_interval and self._auto_rotate_interval > 0:
@@ -202,16 +204,23 @@ class GatewayControlPlane:
 
     def _start_auto_rotate_timer(self):
         """Start background timer for auto-rotation."""
-        if self._auto_rotate_interval and self._auto_rotate_interval > 0:
-            self._auto_rotate_timer = threading.Timer(
-                self._auto_rotate_interval,
-                self._auto_rotate_callback
-            )
-            self._auto_rotate_timer.daemon = True
-            self._auto_rotate_timer.start()
+        with self._timer_lock:
+            if self._closed:
+                return
+            if self._auto_rotate_interval and self._auto_rotate_interval > 0:
+                if self._auto_rotate_timer:
+                    self._auto_rotate_timer.cancel()
+                self._auto_rotate_timer = threading.Timer(
+                    self._auto_rotate_interval,
+                    self._auto_rotate_callback
+                )
+                self._auto_rotate_timer.daemon = True
+                self._auto_rotate_timer.start()
 
     def _auto_rotate_callback(self):
         """Background timer callback for auto-rotation."""
+        if self._closed:
+            return
         try:
             self._auto_rotate_next()
         except Exception:
@@ -237,9 +246,10 @@ class GatewayControlPlane:
 
     def _cancel_auto_rotate_timer(self):
         """Cancel the auto-rotation timer."""
-        if self._auto_rotate_timer:
-            self._auto_rotate_timer.cancel()
-            self._auto_rotate_timer = None
+        with self._timer_lock:
+            if self._auto_rotate_timer:
+                self._auto_rotate_timer.cancel()
+                self._auto_rotate_timer = None
 
     def reset_auto_rotate_timer(self):
         """Reset the auto-rotation timer (call on manual rotation)."""
@@ -250,13 +260,20 @@ class GatewayControlPlane:
     def _start_health_monitor(self):
         """Start background health monitoring."""
         interval = self.routing_config.health_check_interval_seconds
-        if interval and interval > 0:
-            self._health_timer = threading.Timer(interval, self._health_check_callback)
-            self._health_timer.daemon = True
-            self._health_timer.start()
+        with self._timer_lock:
+            if self._closed:
+                return
+            if interval and interval > 0:
+                if self._health_timer:
+                    self._health_timer.cancel()
+                self._health_timer = threading.Timer(interval, self._health_check_callback)
+                self._health_timer.daemon = True
+                self._health_timer.start()
 
     def _health_check_callback(self):
         """Background timer callback for health checks."""
+        if self._closed:
+            return
         try:
             self._check_all_sessions_health()
         except Exception:
@@ -709,11 +726,15 @@ class GatewayControlPlane:
         return response
 
     def close(self):
+        with self._timer_lock:
+            self._closed = True
+            if self._auto_rotate_timer:
+                self._auto_rotate_timer.cancel()
+                self._auto_rotate_timer = None
+            if self._health_timer:
+                self._health_timer.cancel()
+                self._health_timer = None
         self._save_state()
-        self._cancel_auto_rotate_timer()
-        if self._health_timer:
-            self._health_timer.cancel()
-            self._health_timer = None
         if self._scheduler_started:
             self.scheduler.stop()
             self._scheduler_started = False

@@ -232,6 +232,8 @@ class CloakBrowserBackend:
         ``--remote-debugging-port`` so Tokenade can inject cookies via CDP.
         """
         import os
+        import shutil
+        import signal
         import tempfile
         import urllib.request
 
@@ -243,6 +245,7 @@ class CloakBrowserBackend:
         if not binary or not os.path.isfile(binary):
             raise RuntimeError(f"CloakBrowser binary missing: {binary}")
 
+        owns_profile = not bool(user_data_dir)
         profile = user_data_dir or tempfile.mkdtemp(prefix="tokenade_cloak_cdp_")
         os.makedirs(profile, exist_ok=True)
 
@@ -268,45 +271,81 @@ class CloakBrowserBackend:
             cmd.extend(list(extra_args))
 
         logger.info("CloakBrowser CDP: %s", " ".join(cmd[:4]) + " ...")
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-
-        # Wait until CDP answers
-        deadline = time.time() + max(2.0, float(ready_timeout))
-        last_err = None
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                err = b""
-                try:
-                    err = proc.stderr.read() if proc.stderr else b""
-                except Exception:
-                    pass
-                raise RuntimeError(
-                    f"CloakBrowser exited early (code={proc.returncode}): "
-                    f"{err.decode(errors='replace')[:400]}"
-                )
-            try:
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{int(port)}/json/version",
-                    timeout=1,
-                ) as resp:
-                    if resp.status == 200:
-                        return proc
-            except Exception as e:
-                last_err = e
-            time.sleep(0.25)
-
+        proc = None
+        stderr_file = tempfile.TemporaryFile()
+        ready = False
         try:
-            proc.terminate()
-        except Exception:
-            pass
-        raise RuntimeError(
-            f"CloakBrowser CDP not ready on port {port} within {ready_timeout}s: {last_err}"
-        )
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+                start_new_session=True,
+            )
+
+            # Wait until CDP answers
+            deadline = time.time() + max(2.0, float(ready_timeout))
+            last_err = None
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    err = b""
+                    try:
+                        stderr_file.flush()
+                        stderr_file.seek(0)
+                        err = stderr_file.read(4096)
+                    except Exception:
+                        pass
+                    raise RuntimeError(
+                        f"CloakBrowser exited early (code={proc.returncode}): "
+                        f"{err.decode(errors='replace')[:400]}"
+                    )
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{int(port)}/json/version",
+                        timeout=1,
+                    ) as resp:
+                        if resp.status == 200:
+                            ready = True
+                            return proc
+                except Exception as e:
+                    last_err = e
+                time.sleep(0.25)
+
+            raise RuntimeError(
+                f"CloakBrowser CDP not ready on port {port} within {ready_timeout}s: {last_err}"
+            )
+        finally:
+            try:
+                stderr_file.close()
+            except Exception:
+                pass
+            if not ready:
+                if proc is not None and proc.poll() is None:
+                    try:
+                        if os.name != "nt":
+                            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                        else:
+                            proc.terminate()
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            if os.name != "nt":
+                                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                            else:
+                                proc.kill()
+                        except Exception:
+                            proc.kill()
+                        try:
+                            proc.wait(timeout=3)
+                        except Exception:
+                            pass
+                    except Exception:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=3)
+                        except Exception:
+                            pass
+                if owns_profile:
+                    shutil.rmtree(profile, ignore_errors=True)
 
     def get_info(self) -> Dict[str, Any]:
         """Get full CloakBrowser status info."""

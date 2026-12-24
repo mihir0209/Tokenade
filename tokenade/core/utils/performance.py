@@ -230,7 +230,10 @@ class ConnectionPool:
 
         while time.time() - start < timeout:
             if host in self._connections and self._connections[host]:
-                return self._connections[host].pop()
+                conn = self._connections[host].pop()
+                self._active_count += 1
+                self._stats["reused"] += 1
+                return conn
             await asyncio.sleep(0.1)
 
         raise TimeoutError(f"Timeout waiting for connection to {host}")
@@ -314,7 +317,7 @@ class ParallelExtractor:
         for browser_profiles in all_profiles.values():
             flat_profiles.extend(browser_profiles)
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         results = {}
 
         futures = {}

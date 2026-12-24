@@ -27,14 +27,18 @@ class _ForwardProxyProtocol(asyncio.Protocol):
         self.proxy = proxy
         self.transport: Optional[asyncio.Transport] = None
         self._buffer = b""
+        self._processing = False
 
     def connection_made(self, transport: asyncio.Transport):
         self.transport = transport
 
     def data_received(self, data: bytes):
+        if self._processing:
+            return
         self._buffer += data
         # Check if we have a complete request
         if b"\r\n\r\n" in self._buffer:
+            self._processing = True
             asyncio.ensure_future(self._process())
 
     async def _process(self):
@@ -100,7 +104,6 @@ class _ForwardProxyProtocol(asyncio.Protocol):
         self.transport.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
 
         # Upgrade transport to a StreamReader for bidirectional piping
-        asyncio.get_event_loop()
         client_reader = asyncio.StreamReader()
         protocol = asyncio.StreamReaderProtocol(client_reader)
         client_transport = self.transport
@@ -123,7 +126,8 @@ class _ForwardProxyProtocol(asyncio.Protocol):
                 pass
             finally:
                 try:
-                    target_writer.close()
+                    if target_writer.can_write_eof():
+                        target_writer.write_eof()
                 except Exception:
                     pass
 
@@ -137,6 +141,12 @@ class _ForwardProxyProtocol(asyncio.Protocol):
                     self.proxy.stats["bytes_received"] += len(data)
             except Exception:
                 pass
+            finally:
+                try:
+                    if client_transport.can_write_eof():
+                        client_transport.write_eof()
+                except Exception:
+                    pass
 
         try:
             await asyncio.gather(
@@ -151,6 +161,10 @@ class _ForwardProxyProtocol(asyncio.Protocol):
             try:
                 target_writer.close()
                 await target_writer.wait_closed()
+            except Exception:
+                pass
+            try:
+                client_transport.close()
             except Exception:
                 pass
 
@@ -202,13 +216,19 @@ class _ForwardProxyProtocol(asyncio.Protocol):
                 resp_body = await resp.read()
                 self.proxy.stats["bytes_received"] += len(resp_body)
 
-                # Build response
+                # Build response (auto_decompress=True, so rewrite content-length)
                 resp_line = f"HTTP/1.1 {resp.status} {resp.reason}\r\n"
                 resp_headers = ""
                 for k, v in resp.headers.items():
                     k_lower = k.lower()
-                    if k_lower not in ("transfer-encoding", "content-encoding", "connection"):
+                    if k_lower not in (
+                        "transfer-encoding",
+                        "content-encoding",
+                        "content-length",
+                        "connection",
+                    ):
                         resp_headers += f"{k}: {v}\r\n"
+                resp_headers += f"Content-Length: {len(resp_body)}\r\n"
 
                 response = resp_line.encode() + resp_headers.encode() + b"\r\n" + resp_body
                 self.transport.write(response)
@@ -256,7 +276,7 @@ class ForwardProxy:
         self._fingerprint = None
         self._tls_matcher = None
         self._http_session: Optional[aiohttp.ClientSession] = None
-        self._session_lock = asyncio.Lock()
+        self._session_lock: Optional[asyncio.Lock] = None
         self._server: Optional[asyncio.AbstractServer] = None
         self.stats = {"requests": 0, "bytes_sent": 0, "bytes_received": 0, "errors": 0}
 
@@ -276,7 +296,7 @@ class ForwardProxy:
             impersonate=tls_profile.get("impersonate"),
         )
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         self._server = await loop.create_server(
             lambda: _ForwardProxyProtocol(self),
             self.host,
@@ -301,6 +321,8 @@ class ForwardProxy:
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create aiohttp session with thread-safe init."""
+        if self._session_lock is None:
+            self._session_lock = asyncio.Lock()
         async with self._session_lock:
             if self._http_session is None or self._http_session.closed:
                 connector = aiohttp.TCPConnector(
@@ -311,6 +333,6 @@ class ForwardProxy:
                 self._http_session = aiohttp.ClientSession(
                     connector=connector,
                     timeout=timeout,
-                    auto_decompress=False,
+                    auto_decompress=True,
                 )
             return self._http_session
