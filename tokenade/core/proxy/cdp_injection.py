@@ -97,8 +97,9 @@ async def inject_via_raw_cdp(proxy: "CDPProxy"):
         return
 
     try:
+        import contextlib
         import urllib.request
-        with urllib.request.urlopen(f"http://127.0.0.1:{proxy._cdp_port}/json/version", timeout=5) as resp:
+        with contextlib.closing(urllib.request.urlopen(f"http://127.0.0.1:{proxy._cdp_port}/json/version", timeout=5)) as resp:
             version_info = json_mod.loads(resp.read())
         ws_url = version_info.get("webSocketDebuggerUrl")
         if not ws_url:

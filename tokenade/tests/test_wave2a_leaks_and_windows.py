@@ -66,15 +66,11 @@ def test_session_daemon_windows_guards_and_permission_error():
     ):
         assert daemon._is_alive("999") is True
 
-    with patch("tokenade.core.daemon.session_daemon.os.fork", None):
-        # Simulate missing os.fork via delattr on a fake module view
-        pass
+    from types import SimpleNamespace
 
-    orig_fork = getattr(os, "fork", None)
-    with patch("tokenade.core.daemon.session_daemon.os", wraps=os) as mock_os:
-        del mock_os.fork
+    fake_os = SimpleNamespace(name=os.name, getpid=os.getpid)
+    with patch("tokenade.core.daemon.session_daemon.os", fake_os):
         assert daemon._daemonize() is False
-    assert getattr(os, "fork", None) == orig_fork
 
     # _setup_signal_handlers must not touch SIGHUP when absent
     orig_sighup = getattr(signal, "SIGHUP", None)
