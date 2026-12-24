@@ -292,7 +292,8 @@ class SessionURLShortener:
         self.config = config or URLShortenerConfig()
         self._backend = self._get_backend()
         self._urls: Dict[str, ShortenedURL] = {}
-        self._url_store = Path("~/.tokenade/shortened_urls.json").expanduser()
+        from tokenade.core.utils.paths import tokenade_dir
+        self._url_store = tokenade_dir() / "shortened_urls.json"
         self._supabase_config = supabase_config
         self._load_urls()
 

@@ -246,7 +246,8 @@ def cmd_share_url(args):
         from pathlib import Path as _Path
 
         out = getattr(args, "output", None) or None
-        default_dir = str(_Path.home() / ".tokenade" / "sessions")
+        from tokenade.core.utils.paths import tokenade_sessions_dir
+        default_dir = str(tokenade_sessions_dir())
         result = shortener.retrieve_session(
             short_url=args.share_url,
             password=args.password,

@@ -239,7 +239,8 @@ class TokenadeClient:
     """Main SDK client for Tokenade operations."""
 
     def __init__(self, sessions_dir: Optional[str] = None):
-        self.sessions_dir = Path(sessions_dir or "~/.tokenade/sessions").expanduser()
+        from tokenade.core.utils.paths import expand_user, tokenade_sessions_dir
+        self.sessions_dir = expand_user(sessions_dir) if sessions_dir else tokenade_sessions_dir()
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self._proxies: List[SessionProxy] = []
 

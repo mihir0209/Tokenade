@@ -118,7 +118,8 @@ class BrowserProfileDiscovery:
         override = os.environ.get(self.CACHE_PATH_ENV)
         if override:
             return Path(self._expand_path(override))
-        return Path.home() / ".tokenade" / "browser_paths.json"
+        from tokenade.core.utils.paths import tokenade_dir
+        return tokenade_dir() / "browser_paths.json"
 
     def _persistent_cache_enabled(self) -> bool:
         return self._scan_roots is None or bool(os.environ.get(self.CACHE_PATH_ENV))

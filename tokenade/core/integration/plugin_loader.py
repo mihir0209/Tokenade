@@ -88,7 +88,9 @@ def _emit_event(event_type_name: str, data: dict, source: str = "plugin_loader")
         logger.debug(f"Failed to emit {event_type_name} event: {e}")
 
 
-DEFAULT_PLUGINS_DIR = Path.home() / ".tokenade" / "plugins"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_PLUGINS_DIR = tokenade_dir() / "plugins"
 
 # Optional process-wide loader for site_config discovery (set by CLI on first use).
 _shared_loader: Optional["PluginLoader"] = None

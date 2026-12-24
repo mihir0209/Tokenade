@@ -98,17 +98,20 @@ class TestGenerateDeploymentYAML:
     def test_custom_configmap_name(self):
         mgr = self._mgr()
         yaml = mgr.generate_deployment_yaml(session_configmap="my-cm")
-        assert "name: my-cm" in yaml
+        assert "secretName: my-cm" in yaml
 
     def test_default_configmap_name(self):
         mgr = self._mgr()
         yaml = mgr.generate_deployment_yaml()
-        assert "name: tokenade-sessions" in yaml
+        assert "secretName: tokenade-sessions" in yaml
 
-    def test_env_vars_built_but_not_in_output(self):
+    def test_env_vars_emitted_in_output(self):
         mgr = self._mgr(env_vars={"TOKEN": "abc", "DEBUG": "1"})
         yaml = mgr.generate_deployment_yaml()
-        assert "- name: TOKEN" not in yaml
+        assert "name: TOKEN" in yaml
+        assert "value: abc" in yaml
+        assert "name: DEBUG" in yaml
+        assert "value: '1'" in yaml or 'value: "1"' in yaml
 
     def test_resource_requests_and_limits(self):
         mgr = self._mgr(
@@ -118,7 +121,7 @@ class TestGenerateDeploymentYAML:
         yaml = mgr.generate_deployment_yaml()
         assert "cpu: 200m" in yaml
         assert "memory: 256Mi" in yaml
-        assert "cpu: 1" in yaml
+        assert "cpu: '1'" in yaml or 'cpu: "1"' in yaml
         assert "memory: 1Gi" in yaml
 
     def test_probes_present(self):
@@ -186,18 +189,21 @@ class TestGenerateConfigMapYAML:
         assert "data: {}" in yaml
 
     def test_with_session_files(self):
+        import yaml as pyyaml
+
         mgr = self._mgr()
-        yaml = mgr.generate_configmap_yaml({"file1.json": '{"k":"v"}'})
-        assert "data:" in yaml
-        escaped_v = '{"k":"v"}'.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-        assert f'file1.json: "{escaped_v}"' in yaml
+        raw = mgr.generate_configmap_yaml({"file1.json": '{"k":"v"}'})
+        parsed = pyyaml.safe_load(raw)
+        assert parsed["data"]["file1.json"] == '{"k":"v"}'
 
     def test_escape_special_chars(self):
+        import yaml as pyyaml
+
         mgr = self._mgr()
         content = 'line1\nline2\\back\\"quote'
-        yaml = mgr.generate_configmap_yaml({"f.txt": content})
-        escaped = content.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-        assert f'f.txt: "{escaped}"' in yaml
+        raw = mgr.generate_configmap_yaml({"f.txt": content})
+        parsed = pyyaml.safe_load(raw)
+        assert parsed["data"]["f.txt"] == content
 
     def test_custom_namespace(self):
         mgr = self._mgr(namespace="ns2")
@@ -225,7 +231,7 @@ class TestGenerateSidecarYAML:
         assert "name: tokenade-sidecar" in yaml
         assert "image: tokenade:latest" in yaml
         assert "name: shared-sessions" in yaml
-        assert "name: my-cm" in yaml
+        assert "secretName: my-cm" in yaml
 
     def test_custom_config_in_sidecar(self):
         mgr = self._mgr(namespace="prod", replicas=3, port=3000)

@@ -472,7 +472,8 @@ class ProfileArtifactManager:
 
     @staticmethod
     def _claims_path() -> Path:
-        return Path.home() / ".tokenade" / "artifact_claims.json"
+        from tokenade.core.utils.paths import tokenade_dir
+        return tokenade_dir() / "artifact_claims.json"
 
     @classmethod
     def _read_claims(cls) -> Dict[str, str]:

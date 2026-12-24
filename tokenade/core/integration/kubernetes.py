@@ -1,13 +1,24 @@
 """
 Kubernetes sidecar mode for Tokenade.
 """
+import re
 import subprocess
 import json
 import logging
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 from dataclasses import dataclass, field
 
+import yaml
+
 logger = logging.getLogger(__name__)
+
+_SAFE_K8S_ARG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
+
+
+def _validate_k8s_arg(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value or value.startswith("-") or not _SAFE_K8S_ARG_RE.match(value):
+        raise ValueError(f"Invalid Kubernetes {label}: {value!r}")
+    return value
 
 
 @dataclass
@@ -17,6 +28,7 @@ class KubernetesConfig:
     image: str = "tokenade:latest"
     replicas: int = 1
     port: int = 9222
+    bind_host: str = "127.0.0.1"
     session_mount_path: str = "/app/sessions"
     service_account: str = "tokenade"
     resource_requests: Dict[str, str] = field(default_factory=lambda: {"cpu": "100m", "memory": "128Mi"})
@@ -48,176 +60,237 @@ class KubernetesManager:
         """Check if kubectl is available."""
         return self._kubectl_available
 
+    @staticmethod
+    def _pod_security_context() -> Dict[str, Any]:
+        return {"runAsNonRoot": True, "runAsUser": 1000, "fsGroup": 1000}
+
+    @staticmethod
+    def _container_security_context() -> Dict[str, Any]:
+        return {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        }
+
     def generate_deployment_yaml(self, session_configmap: Optional[str] = None) -> str:
-        """Generate Kubernetes Deployment YAML manifest as a string."""
+        """Generate hardened Kubernetes Deployment YAML manifest using Secret volume."""
         cfg = self.config
-        cm_name = session_configmap or "tokenade-sessions"
+        secret_name = session_configmap or "tokenade-sessions"
 
-        env_lines = ""
-        for key, val in cfg.env_vars.items():
-            env_lines += f"            - name: {key}\n              value: \"{val}\"\n"
+        container: Dict[str, Any] = {
+            "name": "tokenade",
+            "image": cfg.image,
+            "args": ["proxy", "--host", cfg.bind_host, "--port", str(cfg.port)],
+            "ports": [{"containerPort": cfg.port, "protocol": "TCP"}],
+            "securityContext": self._container_security_context(),
+            "resources": {
+                "requests": {
+                    "cpu": cfg.resource_requests.get("cpu", "100m"),
+                    "memory": cfg.resource_requests.get("memory", "128Mi"),
+                },
+                "limits": {
+                    "cpu": cfg.resource_limits.get("cpu", "500m"),
+                    "memory": cfg.resource_limits.get("memory", "512Mi"),
+                },
+            },
+            "livenessProbe": {
+                "tcpSocket": {"port": cfg.port},
+                "initialDelaySeconds": 5,
+                "periodSeconds": 10,
+            },
+            "readinessProbe": {
+                "tcpSocket": {"port": cfg.port},
+                "initialDelaySeconds": 3,
+                "periodSeconds": 5,
+            },
+            "volumeMounts": [
+                {
+                    "name": "sessions",
+                    "mountPath": cfg.session_mount_path,
+                    "readOnly": True,
+                }
+            ],
+        }
+        if cfg.env_vars:
+            container["env"] = [
+                {"name": str(key), "value": str(val)}
+                for key, val in cfg.env_vars.items()
+            ]
 
-        lines = [
-            "apiVersion: apps/v1",
-            "kind: Deployment",
-            "metadata:",
-            "  name: tokenade",
-            f"  namespace: {cfg.namespace}",
-            "  labels:",
-            "    app: tokenade",
-            "spec:",
-            f"  replicas: {cfg.replicas}",
-            "  selector:",
-            "    matchLabels:",
-            "      app: tokenade",
-            "  template:",
-            "    metadata:",
-            "      labels:",
-            "        app: tokenade",
-            "    spec:",
-            f"      serviceAccountName: {cfg.service_account}",
-            "      containers:",
-            "        - name: tokenade",
-            f"          image: {cfg.image}",
-            f'          args: ["proxy", "--host", "0.0.0.0", "--port", "{cfg.port}"]',
-            "          ports:",
-            f"            - containerPort: {cfg.port}",
-            "              protocol: TCP",
-            "          resources:",
-            "            requests:",
-            f"              cpu: {cfg.resource_requests.get('cpu', '100m')}",
-            f"              memory: {cfg.resource_requests.get('memory', '128Mi')}",
-            "            limits:",
-            f"              cpu: {cfg.resource_limits.get('cpu', '500m')}",
-            f"              memory: {cfg.resource_limits.get('memory', '512Mi')}",
-            "          livenessProbe:",
-            "            tcpSocket:",
-            f"              port: {cfg.port}",
-            "            initialDelaySeconds: 5",
-            "            periodSeconds: 10",
-            "          readinessProbe:",
-            "            tcpSocket:",
-            f"              port: {cfg.port}",
-            "            initialDelaySeconds: 3",
-            "            periodSeconds: 5",
-            "          volumeMounts:",
-            "            - name: sessions",
-            f"              mountPath: {cfg.session_mount_path}",
-            "              readOnly: true",
-            "      volumes:",
-            "        - name: sessions",
-            "          configMap:",
-            f"            name: {cm_name}",
-        ]
-        return "\n".join(lines) + "\n"
+        manifest = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "tokenade",
+                "namespace": cfg.namespace,
+                "labels": {"app": "tokenade"},
+            },
+            "spec": {
+                "replicas": cfg.replicas,
+                "selector": {"matchLabels": {"app": "tokenade"}},
+                "template": {
+                    "metadata": {"labels": {"app": "tokenade"}},
+                    "spec": {
+                        "serviceAccountName": cfg.service_account,
+                        "automountServiceAccountToken": False,
+                        "securityContext": self._pod_security_context(),
+                        "containers": [container],
+                        "volumes": [
+                            {
+                                "name": "sessions",
+                                "secret": {"secretName": secret_name},
+                            }
+                        ],
+                    },
+                },
+            },
+        }
+        return yaml.safe_dump(manifest, sort_keys=False)
 
     def generate_sidecar_yaml(self, main_container_image: str, session_configmap: str) -> str:
-        """Generate YAML for Tokenade as a sidecar container alongside a main app container."""
+        """Generate hardened YAML for Tokenade as a sidecar alongside a main app container."""
         cfg = self.config
 
-        yaml_content = f"""apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: tokenade-sidecar
-  namespace: {cfg.namespace}
-  labels:
-    app: tokenade-sidecar
-spec:
-  replicas: {cfg.replicas}
-  selector:
-    matchLabels:
-      app: tokenade-sidecar
-  template:
-    metadata:
-      labels:
-        app: tokenade-sidecar
-    spec:
-      serviceAccountName: {cfg.service_account}
-      containers:
-        - name: main-app
-          image: {main_container_image}
-          volumeMounts:
-            - name: shared-sessions
-              mountPath: {cfg.session_mount_path}
-        - name: tokenade-sidecar
-          image: {cfg.image}
-          args: ["proxy", "--host", "0.0.0.0", "--port", "{cfg.port}"]
-          ports:
-            - containerPort: {cfg.port}
-              protocol: TCP
-          resources:
-            requests:
-              cpu: {cfg.resource_requests.get("cpu", "100m")}
-              memory: {cfg.resource_requests.get("memory", "128Mi")}
-            limits:
-              cpu: {cfg.resource_limits.get("cpu", "500m")}
-              memory: {cfg.resource_limits.get("memory", "512Mi")}
-          livenessProbe:
-            tcpSocket:
-              port: {cfg.port}
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          readinessProbe:
-            tcpSocket:
-              port: {cfg.port}
-            initialDelaySeconds: 3
-            periodSeconds: 5
-          volumeMounts:
-            - name: shared-sessions
-              mountPath: {cfg.session_mount_path}
-              readOnly: true
-      volumes:
-        - name: shared-sessions
-          configMap:
-            name: {session_configmap}
-"""
-        return yaml_content
+        sidecar: Dict[str, Any] = {
+            "name": "tokenade-sidecar",
+            "image": cfg.image,
+            "args": ["proxy", "--host", cfg.bind_host, "--port", str(cfg.port)],
+            "ports": [{"containerPort": cfg.port, "protocol": "TCP"}],
+            "securityContext": self._container_security_context(),
+            "resources": {
+                "requests": {
+                    "cpu": cfg.resource_requests.get("cpu", "100m"),
+                    "memory": cfg.resource_requests.get("memory", "128Mi"),
+                },
+                "limits": {
+                    "cpu": cfg.resource_limits.get("cpu", "500m"),
+                    "memory": cfg.resource_limits.get("memory", "512Mi"),
+                },
+            },
+            "livenessProbe": {
+                "tcpSocket": {"port": cfg.port},
+                "initialDelaySeconds": 5,
+                "periodSeconds": 10,
+            },
+            "readinessProbe": {
+                "tcpSocket": {"port": cfg.port},
+                "initialDelaySeconds": 3,
+                "periodSeconds": 5,
+            },
+            "volumeMounts": [
+                {
+                    "name": "shared-sessions",
+                    "mountPath": cfg.session_mount_path,
+                    "readOnly": True,
+                }
+            ],
+        }
+        if cfg.env_vars:
+            sidecar["env"] = [
+                {"name": str(key), "value": str(val)}
+                for key, val in cfg.env_vars.items()
+            ]
+
+        manifest = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "tokenade-sidecar",
+                "namespace": cfg.namespace,
+                "labels": {"app": "tokenade-sidecar"},
+            },
+            "spec": {
+                "replicas": cfg.replicas,
+                "selector": {"matchLabels": {"app": "tokenade-sidecar"}},
+                "template": {
+                    "metadata": {"labels": {"app": "tokenade-sidecar"}},
+                    "spec": {
+                        "serviceAccountName": cfg.service_account,
+                        "automountServiceAccountToken": False,
+                        "securityContext": self._pod_security_context(),
+                        "containers": [
+                            {
+                                "name": "main-app",
+                                "image": main_container_image,
+                                "securityContext": self._container_security_context(),
+                                "volumeMounts": [
+                                    {
+                                        "name": "shared-sessions",
+                                        "mountPath": cfg.session_mount_path,
+                                        "readOnly": True,
+                                    }
+                                ],
+                            },
+                            sidecar,
+                        ],
+                        "volumes": [
+                            {
+                                "name": "shared-sessions",
+                                "secret": {"secretName": session_configmap},
+                            }
+                        ],
+                    },
+                },
+            },
+        }
+        return yaml.safe_dump(manifest, sort_keys=False)
 
     def generate_service_yaml(self) -> str:
         """Generate Kubernetes Service YAML."""
         cfg = self.config
+        manifest = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "tokenade",
+                "namespace": cfg.namespace,
+                "labels": {"app": "tokenade"},
+            },
+            "spec": {
+                "selector": {"app": "tokenade"},
+                "ports": [
+                    {
+                        "name": "proxy",
+                        "port": cfg.port,
+                        "targetPort": cfg.port,
+                        "protocol": "TCP",
+                    }
+                ],
+                "type": "ClusterIP",
+            },
+        }
+        return yaml.safe_dump(manifest, sort_keys=False)
 
-        yaml_content = f"""apiVersion: v1
-kind: Service
-metadata:
-  name: tokenade
-  namespace: {cfg.namespace}
-  labels:
-    app: tokenade
-spec:
-  selector:
-    app: tokenade
-  ports:
-    - name: proxy
-      port: {cfg.port}
-      targetPort: {cfg.port}
-      protocol: TCP
-  type: ClusterIP
-"""
-        return yaml_content
+    def generate_secret_yaml(self, session_files: Dict[str, str], name: str = "tokenade-sessions") -> str:
+        """Generate Opaque Secret manifest for session files (preferred over ConfigMap)."""
+        cfg = self.config
+        manifest = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": "Opaque",
+            "metadata": {
+                "name": name,
+                "namespace": cfg.namespace,
+                "labels": {"app": "tokenade"},
+            },
+            "stringData": {str(k): str(v) for k, v in session_files.items()},
+        }
+        return yaml.safe_dump(manifest, sort_keys=False)
 
     def generate_configmap_yaml(self, session_files: Dict[str, str]) -> str:
-        """Generate ConfigMap from session files. session_files: {filename: content}"""
+        """Generate ConfigMap from files (prefer generate_secret_yaml for live session cookies)."""
         cfg = self.config
-
-        lines = [
-            "apiVersion: v1",
-            "kind: ConfigMap",
-            "metadata:",
-            "  name: tokenade-sessions",
-            f"  namespace: {cfg.namespace}",
-            "  labels:",
-            "    app: tokenade",
-        ]
-        if session_files:
-            lines.append("data:")
-            for filename, content in session_files.items():
-                escaped = content.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-                lines.append(f'  {filename}: "{escaped}"')
-        else:
-            lines.append("data: {}")
-
-        return "\n".join(lines) + "\n"
+        manifest = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "tokenade-sessions",
+                "namespace": cfg.namespace,
+                "labels": {"app": "tokenade"},
+            },
+            "data": {str(k): str(v) for k, v in session_files.items()},
+        }
+        return yaml.safe_dump(manifest, sort_keys=False)
 
     def apply_manifests(self, yaml_content: str) -> bool:
         """Apply YAML manifests using kubectl apply -f -"""
@@ -225,6 +298,7 @@ spec:
             logger.error("kubectl is not available")
             return False
 
+        _validate_k8s_arg(self.config.namespace, "namespace")
         try:
             result = subprocess.run(
                 ["kubectl", "apply", "-n", self.config.namespace, "-f", "-"],
@@ -248,12 +322,15 @@ spec:
         if not self._kubectl_available:
             return {"available": False, "error": "kubectl not available"}
 
+        _validate_k8s_arg(name, "deployment name")
+        _validate_k8s_arg(self.config.namespace, "namespace")
         try:
             result = subprocess.run(
                 [
-                    "kubectl", "get", "deployment", name,
+                    "kubectl", "get", "deployment",
                     "-n", self.config.namespace,
                     "-o", "json",
+                    "--", name,
                 ],
                 capture_output=True,
                 text=True,
@@ -286,12 +363,17 @@ spec:
         if not self._kubectl_available:
             return False
 
+        _validate_k8s_arg(name, "deployment name")
+        _validate_k8s_arg(self.config.namespace, "namespace")
+        if not isinstance(replicas, int) or isinstance(replicas, bool) or replicas < 0:
+            raise ValueError(f"Invalid replica count: {replicas!r}")
         try:
             subprocess.run(
                 [
-                    "kubectl", "scale", "deployment", name,
+                    "kubectl", "scale", "deployment",
                     f"--replicas={replicas}",
                     "-n", self.config.namespace,
+                    "--", name,
                 ],
                 capture_output=True,
                 text=True,
@@ -309,14 +391,17 @@ spec:
         if not self._kubectl_available:
             return False
 
+        _validate_k8s_arg(name, "deployment name")
+        _validate_k8s_arg(self.config.namespace, "namespace")
         deleted = True
         for resource_type in ["deployment", "service"]:
             try:
                 subprocess.run(
                     [
-                        "kubectl", "delete", resource_type, name,
+                        "kubectl", "delete", resource_type,
                         "-n", self.config.namespace,
                         "--ignore-not-found",
+                        "--", name,
                     ],
                     capture_output=True,
                     text=True,
@@ -336,6 +421,8 @@ spec:
         if not self._kubectl_available:
             return []
 
+        _validate_k8s_arg(name, "deployment name")
+        _validate_k8s_arg(self.config.namespace, "namespace")
         try:
             result = subprocess.run(
                 [
@@ -376,15 +463,21 @@ spec:
         if not self._kubectl_available:
             return ""
 
+        _validate_k8s_arg(pod_name, "pod name")
+        _validate_k8s_arg(self.config.namespace, "namespace")
+        if not isinstance(tail, int) or isinstance(tail, bool) or tail < 0:
+            raise ValueError(f"Invalid log tail count: {tail!r}")
         try:
             result = subprocess.run(
                 [
-                    "kubectl", "logs", pod_name,
+                    "kubectl", "logs",
                     "-n", self.config.namespace,
                     "--tail", str(tail),
+                    "--", pod_name,
                 ],
                 capture_output=True,
                 text=True,
+                check=True,
                 timeout=10,
             )
             return result.stdout

@@ -132,7 +132,8 @@ class RBACManager:
     """
 
     def __init__(self, config_path: Optional[str] = None):
-        self._config_path = Path(config_path or "~/.tokenade/rbac.json").expanduser()
+        from tokenade.core.utils.paths import expand_user, tokenade_dir
+        self._config_path = expand_user(config_path) if config_path else tokenade_dir() / "rbac.json"
         self._roles: Dict[str, Role] = {}
         self._users: Dict[str, User] = {}
         self._init_default_roles()

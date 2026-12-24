@@ -26,7 +26,8 @@ async def forward_request(
     max_redirects: int = 10,
 ) -> ProxyResponse:
     """Forward request with donor fingerprint."""
-    from urllib.parse import urlparse
+    from urllib.parse import urljoin
+    from tokenade.core.proxy.cdp_stealth import is_safe_url
 
     current_url = url
     current_method = method
@@ -37,6 +38,15 @@ async def forward_request(
     response_body = b""
 
     for redirect_count in range(max_redirects):
+        if not is_safe_url(current_url):
+            logger.warning("Blocked unsafe proxy target URL: %s", current_url[:120])
+            return ProxyResponse(
+                status=403,
+                headers={"Content-Type": "text/plain"},
+                body=b"URL blocked: internal/private network target",
+                url=current_url,
+            )
+
         donor_headers = proxy.fingerprint.get_headers(current_url, current_referer, current_method)
 
         cookies = proxy.cookie_jar.get_for_request(current_url)
@@ -100,16 +110,23 @@ async def forward_request(
                 status = aio_response.status
 
         if follow_redirects and status in (301, 302, 303, 307, 308):
-            location = resp_headers.get("location", "")
+            location = next((v for k, v in resp_headers.items() if k.lower() == "location"), "")
             if location:
-                if location.startswith("/"):
-                    parsed_current = urlparse(current_url)
-                    location = f"{parsed_current.scheme}://{parsed_current.hostname}{location}"
-                logger.debug(f"Following redirect {status}: {location}")
-                current_url = location
-                current_method = "GET" if status in (301, 302, 303) else method
-                current_body = None
+                next_url = urljoin(current_url, location)
+                if not is_safe_url(next_url):
+                    logger.warning("Blocked unsafe redirect target: %s", next_url[:120])
+                    return ProxyResponse(
+                        status=403,
+                        headers={"Content-Type": "text/plain"},
+                        body=b"Redirect blocked: internal/private network target",
+                        url=next_url,
+                    )
+                logger.debug(f"Following redirect {status}: {next_url}")
                 current_referer = current_url
+                current_url = next_url
+                if status in (301, 302, 303):
+                    current_method = "GET"
+                    current_body = None
                 continue
 
         return ProxyResponse(

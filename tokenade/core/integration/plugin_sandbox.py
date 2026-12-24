@@ -66,7 +66,8 @@ class PluginSandbox:
         self._disabled: Dict[str, str] = {}
 
         if disabled_file is None:
-            disabled_file = Path.home() / ".tokenade" / "plugins" / ".sandbox_disabled"
+            from tokenade.core.utils.paths import tokenade_dir
+            disabled_file = tokenade_dir() / "plugins" / ".sandbox_disabled"
         self._disabled_file = disabled_file
 
         self._load_disabled()

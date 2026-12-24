@@ -17,7 +17,9 @@ from pathlib import Path
 
 logger = logging.getLogger("tokenade")
 
-APPROVED_STORE = Path.home() / ".tokenade" / "tunnel" / "approved.json"
+from tokenade.core.utils.paths import tokenade_dir
+
+APPROVED_STORE = tokenade_dir() / "tunnel" / "approved.json"
 
 
 def _load_approved(store: Path = APPROVED_STORE) -> dict:

@@ -1,6 +1,7 @@
 """
 Docker session management for Tokenade.
 """
+import re
 import subprocess
 import logging
 import os
@@ -8,6 +9,14 @@ from typing import Optional, Dict, List
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+_SAFE_DOCKER_ARG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
+
+
+def _validate_docker_arg(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value or value.startswith("-") or not _SAFE_DOCKER_ARG_RE.match(value):
+        raise ValueError(f"Invalid Docker {label}: {value!r}")
+    return value
 
 
 @dataclass
@@ -61,6 +70,13 @@ class DockerSessionManager:
             logger.error("Docker is not available")
             return None
 
+        _validate_docker_arg(name, "container name")
+        _validate_docker_arg(self.image_name, "image name")
+        if self.network:
+            _validate_docker_arg(self.network, "network name")
+        if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+            raise ValueError(f"Invalid Docker host port: {port!r}")
+
         session_path = os.path.abspath(session_file)
         if not os.path.isfile(session_path):
             logger.error("Session file not found: %s", session_path)
@@ -75,10 +91,16 @@ class DockerSessionManager:
             "--name", name,
             "--label", "tokenade=true",
             "--label", f"session={name}",
-            "-p", f"{port}:9222",
-            "-v", f"{session_path}:/app/sessions/input.tokenade:ro",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
         ])
-        cmd.extend([self.image_name, "proxy", "--host", "0.0.0.0", "--port", "9222"])
+        if self.network:
+            cmd.extend(["--network", self.network])
+        cmd.extend([
+            "-p", f"127.0.0.1:{port}:9222",
+            "-v", f"{session_path}:/app/sessions/input.tokenade:ro",
+            self.image_name, "proxy", "--host", "127.0.0.1", "--port", "9222",
+        ])
 
         try:
             result = subprocess.run(
@@ -105,6 +127,7 @@ class DockerSessionManager:
 
         cmd = [
             "docker", "ps",
+            "--filter", "label=tokenade=true",
             "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}",
         ]
         if all_containers:
@@ -142,9 +165,13 @@ class DockerSessionManager:
         if not self._docker_available:
             return False
 
+        _validate_docker_arg(container_id, "container id")
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 0:
+            raise ValueError(f"Invalid stop timeout: {timeout!r}")
+
         try:
             subprocess.run(
-                ["docker", "stop", "-t", str(timeout), container_id],
+                ["docker", "stop", "-t", str(timeout), "--", container_id],
                 capture_output=True,
                 check=True,
                 timeout=timeout + 5,
@@ -160,10 +187,11 @@ class DockerSessionManager:
         if not self._docker_available:
             return False
 
+        _validate_docker_arg(container_id, "container id")
         cmd = ["docker", "rm"]
         if force:
             cmd.append("-f")
-        cmd.append(container_id)
+        cmd.extend(["--", container_id])
 
         try:
             subprocess.run(
@@ -183,11 +211,16 @@ class DockerSessionManager:
         if not self._docker_available:
             return ""
 
+        _validate_docker_arg(container_id, "container id")
+        if not isinstance(tail, int) or isinstance(tail, bool) or tail < 0:
+            raise ValueError(f"Invalid log tail count: {tail!r}")
+
         try:
             result = subprocess.run(
-                ["docker", "logs", "--tail", str(tail), container_id],
+                ["docker", "logs", "--tail", str(tail), "--", container_id],
                 capture_output=True,
                 text=True,
+                check=True,
                 timeout=10,
             )
             return result.stdout + result.stderr
@@ -200,13 +233,17 @@ class DockerSessionManager:
         if not self._docker_available:
             return ""
 
-        cmd = ["docker", "exec", container_id] + command
+        _validate_docker_arg(container_id, "container id")
+        if not command:
+            raise ValueError("Container exec command cannot be empty")
+        cmd = ["docker", "exec", container_id, "--"] + list(command)
 
         try:
             result = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
+                check=True,
                 timeout=30,
             )
             return result.stdout
@@ -219,7 +256,9 @@ class DockerSessionManager:
         if not self._docker_available:
             return False
 
-        image_tag = tag or self.image_name
+        image_tag = _validate_docker_arg(tag or self.image_name, "image tag")
+        if not dockerfile or dockerfile.startswith("-") or "\x00" in dockerfile:
+            raise ValueError(f"Invalid Dockerfile path: {dockerfile!r}")
         cmd = [
             "docker", "build",
             "-t", image_tag,
@@ -246,6 +285,8 @@ class DockerSessionManager:
         if not self._docker_available:
             return False
 
+        _validate_docker_arg(self.image_name, "image name")
+        _validate_docker_arg(tag, "image tag")
         image_ref = f"{self.image_name}:{tag}"
 
         try:
@@ -267,9 +308,10 @@ class DockerSessionManager:
         if not self._docker_available:
             return False
 
+        _validate_docker_arg(self.network, "network name")
         try:
             subprocess.run(
-                ["docker", "network", "create", self.network],
+                ["docker", "network", "create", "--", self.network],
                 capture_output=True,
                 text=True,
                 check=True,

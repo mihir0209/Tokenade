@@ -167,48 +167,73 @@ async def forward_via_curl_cffi(
         ) from e
 
     try:
-        donor_headers = proxy.fingerprint.get_headers(url, None, method)
+        from urllib.parse import urljoin
 
-        for key, value in headers.items():
-            key_lower = key.lower()
-            if key_lower in ("host", "connection", "proxy-connection"):
-                continue
-            donor_headers[key] = value
+        current_url = url
+        current_method = method
+        current_body = body
+        headers_dict: Dict[str, str] = {}
+        response = None
 
-        cookies = proxy.cookie_jar.get_for_request(url)
-        if cookies:
-            donor_headers["cookie"] = cookies
-            if "chatgpt" in url:
-                logger.info(f"[COOKIE] {url[:80]} -> {len(cookies)} chars")
-        else:
-            if "chatgpt" in url:
-                logger.warning(f"[COOKIE] NO cookies for {url[:80]}")
+        for _ in range(10):
+            if not is_safe_url(current_url):
+                logger.warning("Blocked unsafe CDP proxy URL: %s", current_url[:120])
+                return None
 
-        donor_headers.pop("accept-encoding", None)
+            donor_headers = proxy.fingerprint.get_headers(current_url, None, current_method)
+            for key, value in headers.items():
+                key_lower = key.lower()
+                if key_lower in ("host", "connection", "proxy-connection", "cookie"):
+                    continue
+                donor_headers[key] = value
 
-        proxy.stats["bytes_sent"] += len(body) if body else 0
+            cookies = proxy.cookie_jar.get_for_request(current_url)
+            if cookies:
+                donor_headers["cookie"] = cookies
+                if "chatgpt" in current_url:
+                    logger.info(f"[COOKIE] {current_url[:80]} -> {len(cookies)} chars")
+            else:
+                if "chatgpt" in current_url:
+                    logger.warning(f"[COOKIE] NO cookies for {current_url[:80]}")
 
-        response = await asyncio.to_thread(
-            curl_requests.request,
-            method=method,
-            url=url,
-            headers=donor_headers,
-            data=body,
-            impersonate=proxy.session.get("tls_profile", {}).get("impersonate", "chrome120"),
-            timeout=proxy.config.timeout,
-            allow_redirects=True,
-        )
+            donor_headers.pop("accept-encoding", None)
+            proxy.stats["bytes_sent"] += len(current_body) if current_body else 0
 
-        raw_headers = response.headers
-        if isinstance(raw_headers, dict):
-            headers_dict = raw_headers
-        elif isinstance(raw_headers, list):
-            headers_dict = {}
-            for item in raw_headers:
-                if isinstance(item, (list, tuple)) and len(item) == 2:
-                    headers_dict[item[0]] = item[1]
-        else:
-            headers_dict = dict(raw_headers) if raw_headers else {}
+            response = await asyncio.to_thread(
+                curl_requests.request,
+                method=current_method,
+                url=current_url,
+                headers=donor_headers,
+                data=current_body,
+                impersonate=proxy.session.get("tls_profile", {}).get("impersonate", "chrome120"),
+                timeout=proxy.config.timeout,
+                allow_redirects=False,
+            )
+
+            raw_headers = response.headers
+            if isinstance(raw_headers, dict):
+                headers_dict = raw_headers
+            elif isinstance(raw_headers, list):
+                headers_dict = {}
+                for item in raw_headers:
+                    if isinstance(item, (list, tuple)) and len(item) == 2:
+                        headers_dict[item[0]] = item[1]
+            else:
+                headers_dict = dict(raw_headers) if raw_headers else {}
+
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = next((v for k, v in headers_dict.items() if k.lower() == "location"), "")
+                if location:
+                    next_url = urljoin(current_url, location)
+                    if not is_safe_url(next_url):
+                        logger.warning("Blocked unsafe redirect target: %s", next_url[:120])
+                        return None
+                    current_url = next_url
+                    if response.status_code in (301, 302, 303):
+                        current_method = "GET"
+                        current_body = None
+                    continue
+            break
 
         return type('Response', (), {
             'status': response.status_code,
@@ -231,7 +256,9 @@ async def forward_via_aiohttp(
     headers: Dict[str, str],
     body: Optional[str] = None,
 ):
-    """Fallback: forward via aiohttp."""
+    """Fallback: forward via aiohttp with SSRF-checked redirect handling."""
+    from urllib.parse import urljoin
+
     try:
         if proxy._shared_http_session and not proxy._shared_http_session.closed:
             http_session = proxy._shared_http_session
@@ -251,33 +278,57 @@ async def forward_via_aiohttp(
                     )
             http_session = proxy._http_session
 
-        donor_headers = proxy.fingerprint.get_headers(url, None, method)
-        for key, value in headers.items():
-            key_lower = key.lower()
-            if key_lower in ("host", "connection", "proxy-connection"):
-                continue
-            donor_headers[key] = value
+        current_url = url
+        current_method = method
+        current_body = body
 
-        cookies = proxy.cookie_jar.get_for_request(url)
-        if cookies:
-            donor_headers["cookie"] = cookies
+        for _ in range(10):
+            if not is_safe_url(current_url):
+                logger.warning("Blocked unsafe aiohttp fallback URL: %s", current_url[:120])
+                return None
 
-        donor_headers.pop("accept-encoding", None)
+            donor_headers = proxy.fingerprint.get_headers(current_url, None, current_method)
+            for key, value in headers.items():
+                key_lower = key.lower()
+                if key_lower in ("host", "connection", "proxy-connection", "cookie"):
+                    continue
+                donor_headers[key] = value
 
-        async with http_session.request(
-            method=method,
-            url=url,
-            headers=donor_headers,
-            data=body,
-            allow_redirects=True,
-            ssl=None
-        ) as resp:
-            resp_body = await resp.read()
-            return type('Response', (), {
-                'status': resp.status,
-                'headers': dict(resp.headers),
-                'body': resp_body,
-            })()
+            cookies = proxy.cookie_jar.get_for_request(current_url)
+            if cookies:
+                donor_headers["cookie"] = cookies
+
+            donor_headers.pop("accept-encoding", None)
+
+            async with http_session.request(
+                method=current_method,
+                url=current_url,
+                headers=donor_headers,
+                data=current_body,
+                allow_redirects=False,
+                ssl=None
+            ) as resp:
+                resp_headers = dict(resp.headers)
+                if resp.status in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("Location") or resp.headers.get("location") or ""
+                    if location:
+                        next_url = urljoin(current_url, location)
+                        if not is_safe_url(next_url):
+                            logger.warning("Blocked unsafe aiohttp redirect target: %s", next_url[:120])
+                            return None
+                        current_url = next_url
+                        if resp.status in (301, 302, 303):
+                            current_method = "GET"
+                            current_body = None
+                        continue
+                resp_body = await resp.read()
+                return type('Response', (), {
+                    'status': resp.status,
+                    'headers': resp_headers,
+                    'body': resp_body,
+                })()
+
+        return None
 
     except Exception as e:
         logger.error(f"aiohttp fallback also failed for {url}: {e}")
@@ -559,10 +610,10 @@ async def handle_api_inject(proxy: "CDPProxy", request: web.Request) -> web.Resp
         return web.json_response({"error": f"Invalid JSON body: {e}"}, status=400, headers=cors)
 
     from tokenade.core.importer.session_packager import SessionPackager
-    from tokenade.core.utils.paths import tokenade_home
+    from tokenade.core.utils.paths import tokenade_sessions_dir
 
     name = payload.get("name") or payload.get("site_name") or ""
-    session_file, clean_name = _safe_session_file(tokenade_home() / ".tokenade" / "sessions", name)
+    session_file, clean_name = _safe_session_file(tokenade_sessions_dir(), name)
     if session_file is None:
         return web.json_response({"error": "Invalid session name"}, status=400, headers=cors)
 
@@ -593,12 +644,14 @@ async def handle_page_html(proxy: "CDPProxy", request: web.Request) -> web.Respo
     try:
         page_html = await page.content()
         if page.url and not page.url.startswith("about:"):
+            import html as _html
+
             parsed = urlparse(page.url)
-            base_url = f"{parsed.scheme}://{parsed.netloc}"  # noqa: F841 used in replace
+            base_url = _html.escape(f"{parsed.scheme}://{parsed.netloc}", quote=True)
             if "<head>" in page_html:
-                page_html = page_html.replace("<head>", "<head><base href=\"{base_url}/\">", 1)
+                page_html = page_html.replace("<head>", f'<head><base href="{base_url}/">', 1)
             elif "<HEAD>" in page_html:
-                page_html = page_html.replace("<HEAD>", "<HEAD><base href=\"{base_url}/\">", 1)
+                page_html = page_html.replace("<HEAD>", f'<HEAD><base href="{base_url}/">', 1)
         return web.Response(text=page_html, content_type='text/html')
     except Exception as e:
         return web.Response(text=f"Error getting page content: {e}", status=500)

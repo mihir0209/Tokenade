@@ -67,7 +67,8 @@ def tokenade_argv(*args: str) -> List[str]:
 
 
 def _bg_log_dir() -> Path:
-    d = Path.home() / ".tokenade" / "logs" / "tui-cli"
+    from tokenade.core.utils.paths import tokenade_dir
+    d = tokenade_dir() / "logs" / "tui-cli"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

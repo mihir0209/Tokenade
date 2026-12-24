@@ -70,11 +70,24 @@ class _ForwardProxyProtocol(asyncio.Protocol):
 
         # Parse host:port from target
         if ":" in target:
-            host, port = target.rsplit(":", 1)
-            port = int(port)
+            host, port_str = target.rsplit(":", 1)
+            try:
+                port = int(port_str)
+            except ValueError:
+                self.transport.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                self.transport.close()
+                return
         else:
             host = target
             port = 443
+
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+
+        if not is_safe_url(f"https://{host}:{port}"):
+            logger.warning("Blocked unsafe CONNECT target: %s:%s", host, port)
+            self.transport.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+            self.transport.close()
+            return
 
         logger.debug(f"CONNECT tunnel to {host}:{port}")
 
@@ -183,6 +196,14 @@ class _ForwardProxyProtocol(asyncio.Protocol):
         parsed = urlparse(url)
         if not parsed.hostname:
             self.transport.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            self.transport.close()
+            return
+
+        from tokenade.core.proxy.cdp_stealth import is_safe_url
+
+        if not is_safe_url(url):
+            logger.warning("Blocked unsafe HTTP proxy target: %s", url)
+            self.transport.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
             self.transport.close()
             return
 

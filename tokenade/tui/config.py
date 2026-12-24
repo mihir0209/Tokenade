@@ -3,7 +3,9 @@
 import os
 from pathlib import Path
 
-TOKENADE_DIR = Path(os.environ.get("TOKENADE_DIR", Path.home() / ".tokenade"))
+from tokenade.core.utils.paths import tokenade_dir
+
+TOKENADE_DIR = tokenade_dir()
 SESSIONS_DIR = Path(os.environ.get("TOKENADE_SESSIONS_DIR", TOKENADE_DIR / "sessions"))
 REQUESTS_DIR = Path(os.environ.get("TOKENADE_REQUESTS_DIR", TOKENADE_DIR / "requests"))
 VAULT_DIR = Path(os.environ.get("TOKENADE_VAULT_DIR", TOKENADE_DIR / "vault"))

@@ -19,8 +19,10 @@ from tokenade.plugin.api import PluginConfig
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PLUGINS_DIR = Path.home() / ".tokenade" / "plugins"
-GLOBAL_CONFIG_PATH = Path.home() / ".tokenade" / "config.json"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_PLUGINS_DIR = tokenade_dir() / "plugins"
+GLOBAL_CONFIG_PATH = tokenade_dir() / "config.json"
 
 
 class PluginConfigManager:

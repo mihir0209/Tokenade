@@ -74,7 +74,8 @@ class AuditLogger:
     """
 
     def __init__(self, log_dir: Optional[str] = None, max_entries_per_file: int = 10000):
-        self._log_dir = Path(log_dir or "~/.tokenade/audit").expanduser()
+        from tokenade.core.utils.paths import expand_user, tokenade_dir
+        self._log_dir = expand_user(log_dir) if log_dir else tokenade_dir() / "audit"
         self._log_dir.mkdir(parents=True, exist_ok=True)
         self._max_entries = max_entries_per_file
         self._current_file = None

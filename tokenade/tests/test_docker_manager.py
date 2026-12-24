@@ -104,7 +104,10 @@ class TestCreateSessionContainer:
         assert "run" in cmd
         assert "-d" in cmd
         assert "mycontainer" in cmd
-        assert "9333:9222" in cmd
+        assert "127.0.0.1:9333:9222" in cmd
+        assert "--cap-drop=ALL" in cmd
+        assert "--security-opt=no-new-privileges" in cmd
+        assert "--network" in cmd
 
     @patch("subprocess.run")
     @patch("os.path.isfile", return_value=True)

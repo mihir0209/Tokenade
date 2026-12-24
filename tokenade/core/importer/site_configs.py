@@ -21,7 +21,9 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PLUGINS_DIR = Path.home() / ".tokenade" / "plugins"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_PLUGINS_DIR = tokenade_dir() / "plugins"
 
 # Canonical field names expected by core (export, health, proxy, loader).
 _SITE_CONFIG_KEYS = (

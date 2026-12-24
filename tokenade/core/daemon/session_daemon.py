@@ -28,7 +28,9 @@ from enum import Enum
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONFIG_DIR = Path.home() / ".tokenade"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_CONFIG_DIR = tokenade_dir()
 DAEMON_CONFIG_FILE = DEFAULT_CONFIG_DIR / "daemon.json"
 DAEMON_PID_FILE = DEFAULT_CONFIG_DIR / "daemon.pid"
 DAEMON_LOG_FILE = DEFAULT_CONFIG_DIR / "logs" / "daemon.log"

@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CONFIG_DIR = Path.home() / ".tokenade"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_CONFIG_DIR = tokenade_dir()
 DEFAULT_CONFIG_FILE = DEFAULT_CONFIG_DIR / "config.json"
 
 

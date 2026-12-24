@@ -288,7 +288,8 @@ if _TEXTUAL_AVAILABLE:
             out = []
             for path in paths:
                 try:
-                    if path.name.startswith(".") and path != Path.home() / ".tokenade":
+                    from tokenade.core.utils.paths import tokenade_dir
+                    if path.name.startswith(".") and path != tokenade_dir():
                         continue
                     if path.is_dir() or path.suffix.lower() == ".tokenade":
                         out.append(path)

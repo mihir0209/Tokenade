@@ -4,6 +4,7 @@ health monitoring with auto-restart, and session distribution across containers.
 """
 
 import logging
+import re
 import subprocess
 import time
 import threading
@@ -11,7 +12,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import yaml
+
 logger = logging.getLogger(__name__)
+
+_SAFE_DOCKER_ARG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
+
+
+def _validate_docker_arg(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value or value.startswith("-") or not _SAFE_DOCKER_ARG_RE.match(value):
+        raise ValueError(f"Invalid Docker {label}: {value!r}")
+    return value
 
 
 @dataclass
@@ -61,6 +72,21 @@ class ContainerOrchestrator:
         Returns:
             Dict with success, output, and any errors
         """
+        _validate_docker_arg(container_name, "container name")
+        if not session_path or session_path.startswith("-") or "\x00" in session_path:
+            raise ValueError(f"Invalid session path: {session_path!r}")
+        if target_url:
+            from tokenade.core.proxy.cdp_stealth import is_safe_url
+
+            if not is_safe_url(target_url):
+                return {
+                    "success": False,
+                    "container": container_name,
+                    "session": session_path,
+                    "output": "",
+                    "error": f"Blocked unsafe target URL: {target_url}",
+                }
+
         cmd = ["docker", "exec", container_name, "tokenade", "refresh-browser",
                "--session", session_path, "--headless", "--wait", str(wait)]
         if target_url:
@@ -108,9 +134,12 @@ class ContainerOrchestrator:
         Returns:
             List of refresh results
         """
+        _validate_docker_arg(container_name, "container name")
+        if not sessions_dir or sessions_dir.startswith("-") or "\x00" in sessions_dir:
+            raise ValueError(f"Invalid sessions dir: {sessions_dir!r}")
         # List session files in container
         result = subprocess.run(
-            ["docker", "exec", container_name, "ls", sessions_dir],
+            ["docker", "exec", container_name, "ls", "--", sessions_dir],
             capture_output=True,
             text=True,
             timeout=10,
@@ -129,9 +158,10 @@ class ContainerOrchestrator:
     def check_container_health(self, container_name: str) -> ContainerHealth:
         """Check health of a single container."""
         try:
+            _validate_docker_arg(container_name, "container name")
             # Check if container is running
             result = subprocess.run(
-                ["docker", "inspect", "--format", "{{.State.Status}}", container_name],
+                ["docker", "inspect", "--format", "{{.State.Status}}", "--", container_name],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -150,7 +180,7 @@ class ContainerOrchestrator:
 
             # Get container ID
             id_result = subprocess.run(
-                ["docker", "inspect", "--format", "{{.Id}}", container_name],
+                ["docker", "inspect", "--format", "{{.Id}}", "--", container_name],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -159,7 +189,7 @@ class ContainerOrchestrator:
 
             # Get restart count
             restart_result = subprocess.run(
-                ["docker", "inspect", "--format", "{{.RestartCount}}", container_name],
+                ["docker", "inspect", "--format", "{{.RestartCount}}", "--", container_name],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -171,15 +201,6 @@ class ContainerOrchestrator:
             error = None
 
             if healthy:
-                # Try CDP health check
-                port_result = subprocess.run(
-                    ["docker", "inspect", "--format",
-                     "{{range $p, $conf := .NetworkSettings.Ports}}{{$p}} {{end}}",
-                     container_name],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
                 # Just check if container is responsive
                 exec_result = subprocess.run(
                     ["docker", "exec", container_name, "python", "-c", "print('ok')"],
@@ -223,6 +244,7 @@ class ContainerOrchestrator:
     def check_all_health(self, prefix: str = "tokenade") -> List[ContainerHealth]:
         """Check health of all containers with given prefix."""
         try:
+            _validate_docker_arg(prefix, "container prefix")
             result = subprocess.run(
                 ["docker", "ps", "--format", "{{.Names}}", "--filter", f"name={prefix}"],
                 capture_output=True,
@@ -241,8 +263,11 @@ class ContainerOrchestrator:
     def restart_container(self, container_name: str, timeout: int = 30) -> bool:
         """Restart a container."""
         try:
+            _validate_docker_arg(container_name, "container name")
+            if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 0:
+                raise ValueError(f"Invalid restart timeout: {timeout!r}")
             result = subprocess.run(
-                ["docker", "restart", "-t", str(timeout), container_name],
+                ["docker", "restart", "-t", str(timeout), "--", container_name],
                 capture_output=True,
                 text=True,
                 timeout=timeout + 10,
@@ -357,64 +382,56 @@ def generate_compose_override(
     restart_policy: str = "unless-stopped",
     health_check_interval: str = "30s",
 ) -> str:
-    """Generate a docker-compose override YAML for session containers.
+    """Generate a hardened docker-compose override YAML for session containers."""
+    allowed_policies = {"no", "always", "on-failure", "unless-stopped"}
+    if restart_policy not in allowed_policies:
+        raise ValueError(f"Invalid restart policy: {restart_policy!r}")
 
-    Creates one service per session file with proper health checks,
-    restart policies, and resource limits.
-    """
-    lines = [
-        "version: '3.8'",
-        "",
-        "services:",
-    ]
-
+    services: Dict[str, Any] = {}
     for i, session in enumerate(sessions):
         service_name = f"tokenade-session-{i}"
         port = base_port + i
-        session_name = Path(session).stem
+        session_name = Path(session).name
+        if not session_name or session_name in (".", "..") or "/" in session_name or "\\" in session_name:
+            raise ValueError(f"Invalid session filename: {session!r}")
 
-        lines.extend([
-            f"  {service_name}:",
-            "    build: .",
-            "    image: tokenade:latest",
-            f"    container_name: {service_name}",
-            '    ports:',
-            f'      - "{port}:9222"',
-            "    volumes:",
-            f"      - ./sessions/{Path(session).name}:/app/sessions/input.tokenade:ro",
-            "      - tokenade-browser:/app/browser_data",
-            "    environment:",
-            "      - TOKENADE_DATA_DIR=/app",
-            "      - PYTHONUNBUFFERED=1",
-            "    cap_add:",
-            "      - SYS_ADMIN",
-            "    security_opt:",
-            "      - seccomp=unconfined",
-            f"    restart: {restart_policy}",
-            "    healthcheck:",
-            "      test: [\"CMD\", \"python\", \"-c\", \"import tokenade; print(tokenade.__version__)\"]",
-            f"      interval: {health_check_interval}",
-            "      timeout: 10s",
-            "      retries: 3",
-            "      start_period: 60s",
-            "    deploy:",
-            "      resources:",
-            "        limits:",
-            "          cpus: '1.0'",
-            "          memory: 512M",
-            "        reservations:",
-            "          cpus: '0.25'",
-            "          memory: 128M",
-            "",
-        ])
+        services[service_name] = {
+            "build": ".",
+            "image": "tokenade:latest",
+            "container_name": service_name,
+            "ports": [f"127.0.0.1:{port}:9222"],
+            "volumes": [
+                f"./sessions/{session_name}:/app/sessions/input.tokenade:ro",
+                "tokenade-browser:/app/browser_data",
+            ],
+            "environment": [
+                "TOKENADE_DATA_DIR=/app",
+                "PYTHONUNBUFFERED=1",
+            ],
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "restart": restart_policy,
+            "healthcheck": {
+                "test": ["CMD", "python", "-c", "import tokenade; print(tokenade.__version__)"],
+                "interval": health_check_interval,
+                "timeout": "10s",
+                "retries": 3,
+                "start_period": "60s",
+            },
+            "deploy": {
+                "resources": {
+                    "limits": {"cpus": "1.0", "memory": "512M"},
+                    "reservations": {"cpus": "0.25", "memory": "128M"},
+                }
+            },
+        }
 
-    lines.extend([
-        "",
-        "volumes:",
-        "  tokenade-browser:",
-    ])
-
-    return "\n".join(lines) + "\n"
+    compose: Dict[str, Any] = {
+        "version": "3.8",
+        "services": services,
+        "volumes": {"tokenade-browser": None},
+    }
+    return yaml.safe_dump(compose, sort_keys=False)
 
 
 def generate_dockerfile_multiarch() -> str:
@@ -441,7 +458,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
 COPY pyproject.toml README.md ./
 COPY tokenade/ ./tokenade/
 
-# Install tokenade package
+# Install tokenade package into a relocatable user prefix
 RUN pip install --no-cache-dir --user .
 
 # Stage 2: Runtime image
@@ -481,15 +498,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \\
     jq \\
     && rm -rf /var/lib/apt/lists/*
 
-# Copy Python packages from builder
-COPY --from=builder /root/.local /root/.local
-ENV PATH=/root/.local/bin:$PATH
-
-# Install Playwright browsers
-RUN playwright install chromium && playwright install-deps chromium
-
-# Create non-root user
+# Create non-root user before copying user packages
 RUN groupadd -r tokenade && useradd -r -g tokenade -d /app -s /bin/bash tokenade
+
+# Copy Python packages into non-root user's home with proper ownership
+COPY --from=builder --chown=tokenade:tokenade /root/.local /app/.local
+ENV PATH=/app/.local/bin:$PATH
+
+# Install Playwright browsers into a world-readable shared path
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN playwright install chromium && playwright install-deps chromium \\
+    && chmod -R a+rX /ms-playwright
 
 # Create data directories
 RUN mkdir -p /app/sessions /app/browser_data /app/.fingerprints /app/reports \\
@@ -499,7 +518,6 @@ USER tokenade
 
 ENV PYTHONUNBUFFERED=1
 ENV TOKENADE_DATA_DIR=/app
-ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \\
     CMD python -c "import tokenade; print(tokenade.__version__)" || exit 1
