@@ -126,7 +126,8 @@ def generate_html_report(report: StealthTestReport, output_path: Optional[str] =
     html = html.replace("WARNED", str(report.warned))
     html = html.replace("CARDS", cards_html)
 
-    output = output_path or str(Path.home() / ".tokenade" / "stealth_report.html")
+    from tokenade.core.utils.paths import tokenade_dir
+    output = output_path or str(tokenade_dir() / "stealth_report.html")
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w", encoding="utf-8") as f:
         f.write(html)
@@ -158,7 +159,8 @@ def generate_json_report(report: StealthTestReport, output_path: Optional[str] =
         ],
     }
 
-    output = output_path or str(Path.home() / ".tokenade" / "stealth_report.json")
+    from tokenade.core.utils.paths import tokenade_dir
+    output = output_path or str(tokenade_dir() / "stealth_report.json")
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)

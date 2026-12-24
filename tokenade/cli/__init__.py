@@ -1,4 +1,5 @@
 """Tokenade CLI - Main entry point and argument parser."""
+from tokenade.core.utils.paths import tokenade_dir, tokenade_sessions_dir
 
 import argparse
 import asyncio
@@ -1401,7 +1402,8 @@ def _plugin_browse(registry, args):
     plugins = registry.search()
     categories = registry.get_categories()
 
-    output_path = args.output or str(Path.home() / ".tokenade" / "marketplace.html")
+    from tokenade.core.utils.paths import tokenade_dir
+    output_path = args.output or str(tokenade_dir() / "marketplace.html")
 
     path = generate_marketplace_html(plugins, categories, output_path)
     print(f"[OK] Marketplace page generated: {path}")
@@ -1690,7 +1692,7 @@ def cmd_stealth(args):
 
         # Save reports
         html_path = args.output or str(
-            Path.home() / ".tokenade" / "stealth_report.html"
+            tokenade_dir() / "stealth_report.html"
         )
         generate_html_report(report, html_path)
         json_path = html_path.replace(".html", ".json")
@@ -1701,7 +1703,6 @@ def cmd_stealth(args):
 
     elif args.stealth_action == "report":
         import json
-        from pathlib import Path
 
         print("\n[STATS] Stealth Report")
         manager = StealthManager()
@@ -1716,7 +1717,7 @@ def cmd_stealth(args):
         print(f"   WebGL renderer: {config['webgl_renderer']}")
         print(f"   Screen: {config['screen_width']}x{config['screen_height']}")
         output_path = args.output or str(
-            Path.home() / ".tokenade" / "stealth_report.json"
+            tokenade_dir() / "stealth_report.json"
         )
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, "w") as f:
@@ -1874,7 +1875,7 @@ def cmd_serve(args):
         host=args.host,
         port=args.port,
         api_key=api_key,
-        sessions_dir=args.sessions_dir or "~/.tokenade/sessions",
+        sessions_dir=args.sessions_dir or str(tokenade_sessions_dir()),
         cors_origins=args.cors.split(",") if args.cors else None,
     )
 

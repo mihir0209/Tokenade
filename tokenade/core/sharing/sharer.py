@@ -136,7 +136,8 @@ class SessionSharer:
     def __init__(self, config: Optional[ShareConfig] = None):
         self.config = config or ShareConfig()
         self._tokens: Dict[str, ShareToken] = {}
-        self._token_store = Path("~/.tokenade/share_tokens.json").expanduser()
+        from tokenade.core.utils.paths import tokenade_dir
+        self._token_store = tokenade_dir() / "share_tokens.json"
         self._load_tokens()
 
     def share_session(
@@ -348,9 +349,9 @@ class SessionSharer:
         if self.config.encryption_key:
             return self.config.encryption_key.encode()
 
-        from tokenade.core.utils.paths import tokenade_home
+        from tokenade.core.utils.paths import tokenade_dir
 
-        key_file = tokenade_home() / ".tokenade" / "share_key"
+        key_file = tokenade_dir() / "share_key"
         if key_file.exists():
             return key_file.read_bytes()
 

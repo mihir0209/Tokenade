@@ -34,3 +34,27 @@ def expand_user(path: str | Path) -> Path:
     if text == "~" or text.startswith("~/") or text.startswith("~\\"):
         return tokenade_home() / text[2:]
     return Path(text).expanduser()
+
+
+def tokenade_dir() -> Path:
+    """Return Tokenade's data directory (``TOKENADE_HOME``/``TOKENADE_DIR`` or ``~/.tokenade``)."""
+    override = os.environ.get("TOKENADE_HOME") or os.environ.get("TOKENADE_DIR")
+    if override:
+        return expand_user(override)
+    return tokenade_home() / ".tokenade"
+
+
+def tokenade_sessions_dir() -> Path:
+    """Return Tokenade's sessions directory (``TOKENADE_SESSIONS_DIR`` or ``<tokenade_dir>/sessions``)."""
+    override = os.environ.get("TOKENADE_SESSIONS_DIR")
+    if override:
+        return expand_user(override)
+    return tokenade_dir() / "sessions"
+
+
+def tokenade_vault_dir() -> Path:
+    """Return Tokenade's vault directory (``TOKENADE_VAULT_DIR`` or ``<tokenade_dir>/vault``)."""
+    override = os.environ.get("TOKENADE_VAULT_DIR")
+    if override:
+        return expand_user(override)
+    return tokenade_dir() / "vault"

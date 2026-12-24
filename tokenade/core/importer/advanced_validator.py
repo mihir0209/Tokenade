@@ -47,7 +47,8 @@ class AdvancedValidator:
 
     def __init__(self, proxy_port: int = 9222):
         self.proxy_port = proxy_port
-        self._baseline_dir = Path("~/.tokenade/baselines").expanduser()
+        from tokenade.core.utils.paths import tokenade_dir
+        self._baseline_dir = tokenade_dir() / "baselines"
         self._baseline_dir.mkdir(parents=True, exist_ok=True)
 
     async def validate_rules(

@@ -23,7 +23,9 @@ logger = logging.getLogger(__name__)
 
 PLUGINS_REPO = "mihir0209/tokenade-plugins"
 RATINGS_ISSUE_TITLE = "Plugin Ratings (Auto-synced)"
-CONFIG_PATH = Path.home() / ".tokenade" / "config.json"
+from tokenade.core.utils.paths import tokenade_dir
+
+CONFIG_PATH = tokenade_dir() / "config.json"
 
 
 class RatingSync:
@@ -34,7 +36,7 @@ class RatingSync:
 
     def __init__(self):
         self._pat = self._load_pat()
-        self._cache_path = Path.home() / ".tokenade" / "plugins" / ".global_ratings.json"
+        self._cache_path = tokenade_dir() / "plugins" / ".global_ratings.json"
         self._cache_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _load_pat(self) -> Optional[str]:

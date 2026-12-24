@@ -62,7 +62,8 @@ class SessionSyncDaemon:
     """
 
     def __init__(self, storage_dir: Optional[str] = None):
-        self.storage_dir = Path(storage_dir or "~/.tokenade/sync").expanduser()
+        from tokenade.core.utils.paths import expand_user, tokenade_dir
+        self.storage_dir = expand_user(storage_dir) if storage_dir else tokenade_dir() / "sync"
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self._targets: List[SyncTarget] = []
         self._statuses: Dict[str, SyncStatus] = {}

@@ -29,7 +29,8 @@ CLEARANCE_COOKIE_NAMES = frozenset({
 
 def default_session_dir() -> Path:
     """Default directory for captured solved sessions."""
-    return Path.home() / ".tokenade" / "sessions"
+    from tokenade.core.utils.paths import tokenade_sessions_dir
+    return tokenade_sessions_dir()
 
 
 class SolvedSessionCapturer:

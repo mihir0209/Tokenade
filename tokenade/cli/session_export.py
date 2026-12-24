@@ -24,7 +24,8 @@ def cmd_convert(args):
     out = getattr(args, "output", None)
     if not out:
         stem = Path(input_path).expanduser().stem or "converted"
-        sessions_dir = Path.home() / ".tokenade" / "sessions"
+        from tokenade.core.utils.paths import tokenade_sessions_dir
+        sessions_dir = tokenade_sessions_dir()
         sessions_dir.mkdir(parents=True, exist_ok=True)
         out = str(sessions_dir / f"{stem}.tokenade")
 

@@ -126,7 +126,8 @@ class SessionSharer:
     """
 
     def __init__(self, storage_dir: Optional[str] = None):
-        self.storage_dir = Path(storage_dir or "~/.tokenade/shared").expanduser()
+        from tokenade.core.utils.paths import expand_user, tokenade_dir
+        self.storage_dir = expand_user(storage_dir) if storage_dir else tokenade_dir() / "shared"
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.versions_dir = self.storage_dir / "versions"
         self.versions_dir.mkdir(parents=True, exist_ok=True)

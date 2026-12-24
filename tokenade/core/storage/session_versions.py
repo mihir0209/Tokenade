@@ -17,7 +17,9 @@ from typing import Dict, List, Optional, Any
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_VERSIONS_DIR = Path.home() / ".tokenade" / "versions"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_VERSIONS_DIR = tokenade_dir() / "versions"
 MAX_VERSIONS_PER_SESSION = 10
 
 

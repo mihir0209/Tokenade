@@ -74,7 +74,7 @@ class TestDockerSessionManagerCreateContainer(unittest.TestCase):
         self.assertIn("--name", call_args)
         self.assertIn("test-container", call_args)
         self.assertIn("-p", call_args)
-        self.assertIn("9222:9222", call_args)
+        self.assertIn("127.0.0.1:9222:9222", call_args)
 
     @patch("tokenade.core.integration.docker_manager.subprocess.run")
     def test_create_session_container_file_not_found(self, mock_run):
@@ -359,7 +359,7 @@ class TestKubernetesManagerDeploymentYaml(unittest.TestCase):
         output = mgr.generate_deployment_yaml(session_configmap="my-sessions")
         data = yaml.safe_load(output)
         volumes = data["spec"]["template"]["spec"]["volumes"]
-        self.assertEqual(volumes[0]["configMap"]["name"], "my-sessions")
+        self.assertEqual(volumes[0]["secret"]["secretName"], "my-sessions")
 
     def test_generate_deployment_yaml_custom_config(self):
         config = KubernetesConfig(
@@ -406,7 +406,7 @@ class TestKubernetesManagerSidecarYaml(unittest.TestCase):
         )
         data = yaml.safe_load(output)
         volumes = data["spec"]["template"]["spec"]["volumes"]
-        self.assertEqual(volumes[0]["configMap"]["name"], "cm-sessions")
+        self.assertEqual(volumes[0]["secret"]["secretName"], "cm-sessions")
 
 
 @unittest.skipUnless(HAS_YAML, "PyYAML not installed")

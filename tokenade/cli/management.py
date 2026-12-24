@@ -1,3 +1,4 @@
+from tokenade.core.utils.paths import tokenade_vault_dir
 """Session management CLI commands.
 
 P1: thin facade - implementations live in tokenade.cli.handlers.*.
@@ -78,7 +79,7 @@ def cmd_vault(args):
     from tokenade.core.vault import SessionVault, VaultConfig, VaultResult
 
     config = VaultConfig(
-        vault_path=getattr(args, "vault_path", None) or "~/.tokenade/vault",
+        vault_path=getattr(args, "vault_path", None) or str(tokenade_vault_dir()),
         master_key=os.environ.get("TOKENADE_VAULT_KEY"),
     )
 

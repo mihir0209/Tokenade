@@ -25,7 +25,9 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-STEALTH_DATA_DIR = Path.home() / ".tokenade" / "stealth"
+from tokenade.core.utils.paths import tokenade_dir
+
+STEALTH_DATA_DIR = tokenade_dir() / "stealth"
 
 
 @dataclass

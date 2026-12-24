@@ -25,7 +25,8 @@ DEFAULT_SNAPSHOT_TTL_S = 24 * 3600
 
 
 def _default_key_dir() -> Path:
-    return Path.home() / ".tokenade" / "tunnel"
+    from tokenade.core.utils.paths import tokenade_dir
+    return tokenade_dir() / "tunnel"
 
 
 def origin_key_paths(key_dir: Optional[Path] = None) -> Tuple[Path, Path]:

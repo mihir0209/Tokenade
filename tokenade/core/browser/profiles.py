@@ -16,7 +16,9 @@ from typing import Dict, List, Optional, Any
 
 logger = logging.getLogger(__name__)
 
-PROFILES_DIR = Path.home() / ".tokenade" / "profiles"
+from tokenade.core.utils.paths import tokenade_dir
+
+PROFILES_DIR = tokenade_dir() / "profiles"
 
 
 @dataclass

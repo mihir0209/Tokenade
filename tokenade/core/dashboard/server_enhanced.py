@@ -618,11 +618,13 @@ class DashboardServer:
 
     def _refresh_sessions(self):
         """Refresh session list from disk."""
-        from pathlib import Path
-        from tokenade.core.utils.paths import tokenade_home
+        from tokenade.core.utils.paths import expand_user, tokenade_sessions_dir
 
-        configured = self.config.sessions_dir or os.environ.get("TOKENADE_SESSIONS_DIR")
-        sessions_dir = Path(configured).expanduser() if configured else (tokenade_home() / "sessions")
+        sessions_dir = (
+            expand_user(self.config.sessions_dir)
+            if self.config.sessions_dir
+            else tokenade_sessions_dir()
+        )
         if not sessions_dir.exists():
             self._sessions = []
             return

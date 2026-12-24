@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-DEFAULT_LOG_DIR = Path.home() / ".tokenade" / "logs"
+from tokenade.core.utils.paths import tokenade_dir
+
+DEFAULT_LOG_DIR = tokenade_dir() / "logs"
 MAX_LOG_SIZE_MB = 10
 LOG_BACKUP_COUNT = 7
 

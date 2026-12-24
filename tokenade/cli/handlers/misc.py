@@ -25,7 +25,6 @@ def _health_bar(score: float, width: int = 20) -> str:
 
 def cmd_monitor(args):
     """Session monitoring management."""
-    from pathlib import Path
 
     action = getattr(args, "monitor_command", None) or getattr(
         args, "monitor_action", None
@@ -93,7 +92,8 @@ def _monitor_stop():
     import os
     import signal
 
-    pid_file = Path("~/.tokenade/monitor.pid").expanduser()
+    from tokenade.core.utils.paths import tokenade_dir
+    pid_file = tokenade_dir() / "monitor.pid"
     if not pid_file.exists():
         print("[ERROR] No monitor process found (no PID file)")
         return
