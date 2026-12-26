@@ -252,11 +252,16 @@ class TestTUIScreenshots:
                 selector = app.query_one("#vault-session-select")
                 assert selector.region.width > 0
                 app._refresh_vault_session_select()
-                selector.value = str(isolated_tokenade["sessions"] / "example-session.tokenade")
                 await pilot.pause()
+                target_file = str(isolated_tokenade["sessions"] / "example-session.tokenade")
+                selector.value = target_file
+                for _ in range(20):
+                    await pilot.pause(0.05)
+                    if app.query_one("#vault-file").value.endswith("example-session.tokenade"):
+                        break
                 assert app.query_one("#vault-file").value.endswith(
                     "example-session.tokenade"
-                )
+                ), f"vault-file={app.query_one('#vault-file').value!r}, selector.value={selector.value!r}, target={target_file!r}"
 
     @pytest.mark.asyncio
     async def test_settings_shows_canonical_paths(self, isolated_tokenade):
