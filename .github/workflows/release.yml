@@ -5,17 +5,72 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   PYTHON_DEFAULT: "3.12"
 
 jobs:
+  verify:
+    if: github.repository == 'mihir0209/Tokenade'
+    name: Pre-Publish Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_DEFAULT }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache pip packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-
+
+      - name: Install dependencies and audit tools
+        run: |
+          pip install -e ".[dev]"
+          pip install pip-audit
+
+      - name: Run flake8
+        run: |
+          flake8 tokenade --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F401,E401
+          flake8 tests --max-line-length=120 --ignore=E501,W503,W293,E203,F541,F841,E306,E402,E226,E128,E127,E731,F401,E401,E704
+
+      - name: Run dependency audit
+        run: pip-audit --skip-editable
+
+      - name: Install Playwright browsers (Linux)
+        run: playwright install chromium --with-deps
+
+      - name: Run quick test suite
+        run: >-
+          python -m pytest
+          tokenade/tests tests
+          -q --tb=short --timeout=60
+          -m "not slow and not network"
+          -n 4
+
   release:
     if: github.repository == 'mihir0209/Tokenade'
+    needs: verify
     name: Create Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout code

@@ -907,8 +907,8 @@ class TokenadeTUI(App if _TEXTUAL_AVAILABLE else object):
                 self._refresh_export_profile_select(str(val))
             elif cid == "gateway-session-select":
                 self._gateway_render_state()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Select change handler failed: %s", exc)
 
     def on_switch_changed(self, event) -> None:
         try:

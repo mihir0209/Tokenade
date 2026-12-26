@@ -89,6 +89,8 @@ dev = [
     "flake8>=6.0.0",
     "mypy>=1.0.0",
     "build>=1.0.0",
+    "textual>=0.40.0",
+    "tomli>=2.0.0; python_version < '3.11'",
 ]
 
 [project.scripts]
@@ -120,7 +122,7 @@ markers = [
 
 [tool.black]
 line-length = 120
-target-version = ["py310", "py311", "py312"]
+target-version = ["py310", "py311", "py312", "py313"]
 
 [tool.flake8]
 max-line-length = 120
