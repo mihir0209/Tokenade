@@ -28,7 +28,7 @@ jobs:
           python-version: ${{ env.PYTHON_DEFAULT }}
 
       - name: Cache pip packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-lint-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
@@ -87,7 +87,7 @@ jobs:
           node-version: "22"
 
       - name: Cache pip packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ matrix.python-version }}-${{ hashFiles('pyproject.toml') }}
@@ -147,7 +147,7 @@ jobs:
           node-version: "22"
 
       - name: Cache pip packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
@@ -196,7 +196,7 @@ jobs:
           python-version: ${{ env.PYTHON_DEFAULT }}
 
       - name: Cache pip packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~\AppData\Local\pip\Cache
           key: ${{ runner.os }}-pip-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
@@ -245,7 +245,7 @@ jobs:
           python-version: ${{ env.PYTHON_DEFAULT }}
 
       - name: Cache pip packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-sec-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
@@ -276,7 +276,7 @@ jobs:
           python-version: ${{ env.PYTHON_DEFAULT }}
 
       - name: Cache pip packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-build-${{ env.PYTHON_DEFAULT }}-${{ hashFiles('pyproject.toml') }}
